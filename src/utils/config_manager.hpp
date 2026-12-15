@@ -4,6 +4,7 @@
 #include "../core/whisper_wrapper.hpp"
 #include "../core/audio_capture.hpp"
 #include "../ai/openai_client.hpp"
+#include "../ai/tts_client.hpp"
 #include <string>
 #include <map>
 #include <optional>
@@ -13,17 +14,45 @@ namespace sasayaku {
 struct ModeConfig {
     std::string name;
     std::string description;
-    bool use_ai;
+    bool use_ai = false;
     std::string prompt;              // System message
     std::string user_template = "{transcript}";  // User message template
     std::vector<std::string> auto_apps;  // App IDs/class names
     bool requires_clipboard = false;
 };
 
+struct TranslationConfig {
+    bool enabled = false;
+    std::string target_language;
+};
+
+struct ComputerUseConfig {
+    std::string base_url = "http://localhost:11434/v1";
+    std::string api_key = "ollama";
+    std::string model = "qwen2.5vl:7b";
+    float temperature = 0.4f;
+    int max_tokens = 1024;
+    int timeout_seconds = 90;
+    bool enable_thinking = false;
+    int max_steps = 25;
+    int step_delay_ms = 350;
+    int image_max_dim = 1280;
+    int jpeg_quality = 80;
+    int action_preview_ms = 200;
+    int max_image_history = 2;
+    bool confirm_risky = true;
+    bool vad_barge_in = true;
+    float vad_threshold = 0.014f;
+    int vad_silence_ms = 900;
+    TtsConfig tts;
+};
+
 struct Config {
     OpenAIConfig api;
     WhisperConfig whisper;
     AudioCaptureConfig audio;
+    TranslationConfig translation;
+    ComputerUseConfig computer_use;
     std::map<std::string, ModeConfig> modes;
     std::map<std::string, std::string> vocabulary;  // word -> replacement
     std::string default_mode = "voice_to_text";

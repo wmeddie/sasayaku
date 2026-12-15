@@ -5,7 +5,9 @@
 #include "audio_capture.hpp"
 #include "audio_processor.hpp"
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 namespace sasayaku {
 
@@ -35,6 +37,9 @@ public:
     // Transcribe pre-recorded audio file
     TranscriptionResult transcribe_file(const std::string& file_path);
 
+    // Thread-safe transcription of an in-memory PCM buffer (reuses loaded Whisper model)
+    TranscriptionResult transcribe_buffer(const AudioBuffer& raw_audio);
+
     // Get current recording state
     RecordingState get_state() const { return state_; }
 
@@ -55,7 +60,9 @@ private:
     std::unique_ptr<AudioCapture> audio_capture_;
     TranscriptionConfig config_;
 
-    RecordingState state_ = RecordingState::STOPPED;
+    std::atomic<RecordingState> state_{RecordingState::STOPPED};
+    std::thread processing_thread_;
+    std::mutex whisper_mutex_;
     std::string last_error_;
 
     std::atomic<float> current_audio_level_{0.0f};

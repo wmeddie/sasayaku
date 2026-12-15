@@ -9,9 +9,11 @@ TranscriptionEngine::TranscriptionEngine() {
 }
 
 TranscriptionEngine::~TranscriptionEngine() {
+    if (processing_thread_.joinable()) processing_thread_.join();
 }
 
 bool TranscriptionEngine::initialize(const TranscriptionConfig& config) {
+    if (processing_thread_.joinable()) processing_thread_.join();
     config_ = config;
 
     // Initialize whisper
@@ -37,6 +39,7 @@ bool TranscriptionEngine::start_recording() {
         last_error_ = "Already recording or processing";
         return false;
     }
+    if (processing_thread_.joinable()) processing_thread_.join();
 
     // Clear previous recording
     audio_capture_->clear_buffer();
@@ -77,21 +80,25 @@ void TranscriptionEngine::stop_recording(TranscriptionCallback callback) {
     AudioBuffer raw_audio = audio_capture_->get_buffer();
 
     // Process in background thread
-    std::thread([this, raw_audio, callback]() mutable {
+    processing_thread_ = std::thread([this, raw_audio, callback]() mutable {
         // Process audio
         AudioBuffer processed = this->process_audio(raw_audio);
 
         // Transcribe
-        TranscriptionResult result = whisper_->transcribe(processed);
-
-        // Update state
-        this->state_ = RecordingState::STOPPED;
+        TranscriptionResult result;
+        {
+            std::lock_guard<std::mutex> lock(whisper_mutex_);
+            result = whisper_->transcribe(processed);
+        }
 
         // Call callback
         if (callback) {
             callback(result);
         }
-    }).detach();
+        // The callback also runs translation and mode processing. Keep settings
+        // and the engine stable until the entire pipeline has finished.
+        this->state_ = RecordingState::STOPPED;
+    });
 }
 
 float TranscriptionEngine::get_recording_duration() const {
@@ -141,6 +148,23 @@ AudioBuffer TranscriptionEngine::process_audio(const AudioBuffer& raw_audio) {
     }
 
     return processed;
+}
+
+TranscriptionResult TranscriptionEngine::transcribe_buffer(const AudioBuffer& raw_audio) {
+    TranscriptionResult result;
+    if (!whisper_) {
+        result.success = false;
+        result.error_message = "Whisper engine not initialized";
+        return result;
+    }
+    AudioBuffer processed = process_audio(raw_audio);
+    if (processed.size() < static_cast<size_t>(WHISPER_SAMPLE_RATE / 4)) {
+        result.success = true;
+        result.full_text = "";
+        return result;
+    }
+    std::lock_guard<std::mutex> lock(whisper_mutex_);
+    return whisper_->transcribe(processed);
 }
 
 TranscriptionResult TranscriptionEngine::transcribe_file(const std::string& file_path) {

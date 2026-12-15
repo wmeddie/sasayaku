@@ -7,5 +7,10 @@
       <summary>Toggle recording</summary>
       <description>Global shortcut to start and stop dictation.</description>
     </key>
+    <key name="abort-agent" type="as">
+      <default>["&lt;Control&gt;&lt;Alt&gt;Escape"]</default>
+      <summary>Stop Guide (Yudo)</summary>
+      <description>Emergency global kill-switch to immediately stop Sasayaku Guide (Yudo).</description>
+    </key>
   </schema>
 </schemalist>

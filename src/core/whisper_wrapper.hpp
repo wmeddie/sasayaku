@@ -19,6 +19,8 @@ struct WhisperConfig {
     std::string language = "en";
     float temperature = 0.0f;
     bool print_progress = false;
+    std::string openvino_device;      // e.g. "NPU", "CPU", "GPU"; empty disables OpenVINO encoder
+    std::string openvino_cache_dir;   // optional OpenVINO blob cache dir; empty uses whisper.cpp default
 };
 
 class WhisperWrapper {

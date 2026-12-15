@@ -1,166 +1,188 @@
 # Sasayaku (囁く)
 
-A cross-platform voice dictation app with AI-enhanced modes. Runs entirely on your machine — speech recognition via whisper.cpp and text processing via Ollama. No cloud services required. "Sasayaku" means "to whisper" in Japanese.
+A local-first voice dictation and **Guide (Yudo)** desktop assistant. Runs entirely on your own hardware — speech recognition via [whisper.cpp](https://github.com/ggerganov/whisper.cpp), AI formatting and vision via Ollama or any OpenAI-compatible server, and optional local voice replies via [OmniVoice](https://github.com/k2-fsa/OmniVoice). No cloud services required. *"Sasayaku"* means *"to whisper"* in Japanese, and *"Yudo"* (誘導) means *"guide"*.
+
+## Platform Status
+
+| Platform | Voice Dictation & AI Modes | Guide (Yudo) Live Desktop Assistant |
+|----------|----------------------------|-------------------------------------|
+| **Linux (GNOME Shell 48–50 / Wayland)** | ✅ Supported | ✅ Supported *(first release)* |
+| **macOS** | ✅ Supported | 🚧 Coming soon |
+| **Windows** | ✅ Supported | 🚧 Coming soon |
+
+> **Note:** This first Guide (Yudo) release targets **Linux (GNOME Shell on Wayland)**. Native macOS and Windows support for Guide (Yudo) is coming soon.
 
 ## Features
 
-- **Fully local** — speech-to-text and AI processing run on your hardware, nothing leaves your machine
-- **Cross-platform** — Linux (GNOME/Wayland), macOS, and Windows
-- **Voice-to-text transcription** using whisper.cpp with GPU acceleration (CUDA, Metal)
-- **AI-enhanced modes** — Email, Note, Prompt, Code, and custom modes with configurable system/user prompts
-- **Works with Ollama** — use any local model (default: `qwen3:0.6b` for speed) or any OpenAI-compatible API
-- **Floating overlay** — unobtrusive recording/processing/result panel with waveform visualization
-- **Editable results** — review and fix transcription before accepting
-- **App-aware mode switching** — automatically picks the right mode based on the active window
-- **Clipboard integration** — Super mode uses clipboard content as context
-- **Custom vocabulary** — map words and phrases for consistent spelling
-- **Global hotkey** — toggle recording from anywhere (Option+Space on macOS, Alt+Space on Windows/Linux)
-- **Input device selection** — choose which microphone to use
+### Voice Dictation & Translation
+- **Fully local speech-to-text** via `whisper.cpp` (Vulkan GPU, CUDA, OpenVINO, Metal, or CPU)
+- **AI-enhanced modes** — Voice to Text, Email, Note, Prompt, Super (clipboard context), Code, and custom user modes
+- **Translate before formatting** — choose a target language, toggle translation from the panel menu, or click **Translate once** on any result
+- **Floating HUD overlay** — live waveform visualization and editable transcription results before pasting
+- **App-aware mode switching & custom vocabulary**
+- **Global hotkey** — toggle recording from anywhere (`Ctrl+Alt+Space` on Linux GNOME, `Option+Space` on macOS, `Alt+Space` on Windows)
 
-## Quick Start
+### Guide (Yudo) — Live Voice & Vision Desktop Assistant *(Linux GNOME)*
+- **Hands-free live listening** — starts listening immediately with adaptive voice activity detection (VAD); speak naturally to give instructions or interrupt/steer mid-task
+- **Temporary screen annotations** — highlights UI elements with auto-fading boxes, circles, arrows, callouts, and freehand paths to *show* you where things are without taking over
+- **Direct desktop automation** — launches apps, opens files/URLs, runs web searches, adjusts audio volume, clicks, scrolls, types, and presses keyboard shortcuts via GNOME Shell's native Wayland compositor APIs
+- **Built-in safety & instant takeover** — move your mouse anytime to immediately pause/take back control, double-tap `Escape` (or press `Ctrl+Alt+Esc`) as a kill switch, and approve or deny terminal commands and destructive shortcuts inline
+- **Works with any OpenAI-compatible Vision model** — Ollama (`qwen2.5vl:7b`, `qwen3-vl`, etc.), `llama.cpp` (`llama-server`), vLLM, LM Studio, or OpenAI API
+- **Optional local spoken feedback** — bundled interruptible [OmniVoice](https://github.com/k2-fsa/OmniVoice) HTTP TTS server ([`scripts/omnivoice_server.py`](scripts/omnivoice_server.py)) that cuts off the instant you speak
 
-### 1. Install Ollama
+## Quick Start (Linux — Recommended)
 
-Download from [ollama.com](https://ollama.com) and pull a small, fast model:
+Clone the repository and run the interactive setup script:
 
 ```bash
-ollama pull qwen3:0.6b
+git clone --recurse-submodules https://github.com/wmeddie/sasayaku.git
+cd sasayaku
+./scripts/setup.sh
 ```
 
-### 2. Build & Run
+The setup script walks you through everything interactively:
+1. Checks (and optionally installs) required build packages (`apt`, `dnf`, or `pacman`)
+2. Builds `whisper.cpp` (Vulkan GPU, CUDA, or CPU), installs `sasayaku-daemon` + `sasayaku-cli` to `~/.local/bin`, and installs the GNOME Shell extension
+3. Downloads a Whisper `.bin` speech recognition model to `~/.local/share/sasayaku/models/`
+4. Configures your Vision & AI provider (Ollama, `llama-server`, vLLM/LM Studio, or OpenAI) and auto-detects running models
+5. Lets you pick your PipeWire microphone
+6. Optionally installs local **OmniVoice TTS** + a user `systemd` service for spoken replies
+7. Safely writes `~/.config/sasayaku/config.json` (preserving any custom modes or vocabulary)
 
-See platform-specific instructions below.
-
-### 3. Download a Whisper Model
-
-On all platforms, you can download whisper models directly from the **Settings UI** — just pick a model from the dropdown and click Download.
-
-Available models (smaller = faster, larger = more accurate):
-
-| Model | Size | Speed | Quality |
-|-------|------|-------|---------|
-| Tiny | 75 MB | Fastest | Basic |
-| Base | 142 MB | Fast | Good |
-| Small | 466 MB | Moderate | Better |
-| Medium | 1.5 GB | Slow | Great |
-| Large v3 Turbo | 1.6 GB | Moderate | Excellent |
-| Large v3 | 3.1 GB | Slowest | Best |
-
-### 4. Configure
-
-On first run, open Settings and configure:
-
-- **API Base URL**: `http://localhost:11434/v1/` (Ollama default)
-- **API Key**: `ollama`
-- **Model**: `qwen3:0.6b`
-- **Whisper Model**: select and download from the model picker
-- **Input Device**: choose your microphone
-
-## Platform Setup
-
-### macOS
-
-**Prerequisites**: Xcode, Homebrew
+Then **log out and log back in** (Wayland loads new GNOME Shell extensions at login) and enable the extension:
 
 ```bash
-# Install xcodegen
-brew install xcodegen
+gnome-extensions enable sasayaku@wmeddie.github
+```
 
-# Clone and build
+> **Tip:** To change models, endpoints, microphone, or TTS later without rebuilding, run `./scripts/setup.sh --configure-only` or open **Preferences** from the top-bar mic menu.
+
+## Using Guide (Yudo)
+
+Once the extension is enabled (the daemon auto-starts automatically over D-Bus):
+
+- **Dictation**: Click the top-bar mic icon → **Start Recording**, or press **Ctrl+Alt+Space**
+- **Live Guide (Yudo)**: Click the top-bar mic icon → **Start Guide (Yudo)**, or run:
+  ```bash
+  sasayaku-cli guide          # Toggle live hands-free listening session
+  sasayaku-cli agent "Open Chrome and search for GNOME 50 features"   # One-shot task
+  sasayaku-cli steer "Highlight the settings button instead"          # Steer active session
+  sasayaku-cli cancel-agent   # Stop immediately
+  ```
+- **Voice commands while Guide (Yudo) is listening**:
+  - Ask it to do things: *"Open Firefox and look up..."*, *"Open my Downloads folder"*, *"Turn the volume down"*
+  - Ask it to show you: *"Show me where the notification settings are"*, *"Highlight the search bar"* (draws temporary glowing annotations that fade out cleanly)
+  - Control it hands-free: say *"stop"*, *"pause"*, *"resume"*, or *"exit guide"*
+- **Physical safety controls**:
+  - **Move your mouse** at any time to immediately take back control
+  - Press **Escape twice** (or **Ctrl+Alt+Esc**) to stop immediately
+  - Terminal input and destructive shortcuts (e.g. `Alt+F4`, `Ctrl+Q`, `sudo`, `rm`) prompt for inline **Allow / Deny** confirmation (you can also say *"yes"* or *"no"* aloud)
+
+### Recommended Local Vision Models
+
+Any OpenAI-compatible vision model with tool-calling works. For example, with [Ollama](https://ollama.com):
+
+```bash
+ollama pull qwen2.5vl:7b      # Vision model for Guide (Yudo)
+ollama pull qwen3:0.6b        # Ultra-fast text model for dictation modes (optional)
+```
+
+You can also point **Vision API base URL** at `llama-server` (`http://localhost:8080/v1`), vLLM, LM Studio, or any OpenAI-compatible multimodal endpoint.
+
+### Optional Local Spoken Voice (OmniVoice TTS)
+
+`./scripts/setup.sh` can set this up automatically, or you can run [`scripts/omnivoice_server.py`](scripts/omnivoice_server.py) manually:
+
+```bash
+python3 -m venv ~/.local/share/sasayaku/omnivoice/.venv
+~/.local/share/sasayaku/omnivoice/.venv/bin/pip install torch torchaudio omnivoice fastapi uvicorn soundfile numpy
+
+# Bake a reusable voice preset (downloads k2-fsa/OmniVoice on first run)
+~/.local/share/sasayaku/omnivoice/.venv/bin/python scripts/omnivoice_server.py \
+  --bake default --instruct "female, young adult, warm, clear, moderate pitch"
+
+# Start the local TTS server (http://127.0.0.1:8091)
+~/.local/share/sasayaku/omnivoice/.venv/bin/python scripts/omnivoice_server.py
+```
+
+Then enable **Speak replies via OmniVoice** in **Preferences → Daemon Settings → Agent Voice (OmniVoice TTS)**.
+
+## Manual Platform Setup
+
+### Linux (GNOME Shell / Wayland)
+
+**Prerequisites**: GTK4, libadwaita, PipeWire, Meson, Ninja, CMake, libcurl, nlohmann-json, Vulkan (recommended for GPU-accelerated Whisper)
+
+```bash
+# Ubuntu / Debian dependencies
+sudo apt install build-essential git meson ninja-build pkg-config cmake curl python3 \
+  libgtk-4-dev libadwaita-1-dev libgio-2.0-dev \
+  libpipewire-0.3-dev libspa-0.2-dev \
+  libcurl4-openssl-dev nlohmann-json3-dev \
+  glslc libvulkan-dev mesa-vulkan-drivers
+
+# Build whisper.cpp with Vulkan GPU support (or omit -DGGML_VULKAN=ON for CPU)
 git submodule update --init --recursive
-cd macos
-./build.sh
-```
+cmake -S whisper.cpp -B whisper.cpp/build -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build whisper.cpp/build -j"$(nproc)"
 
-Or manually:
-```bash
-# Build whisper.cpp with Metal
-cd whisper.cpp && mkdir build && cd build
-cmake .. -DGGML_METAL=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build . -j$(sysctl -n hw.ncpu)
-cd ../../macos
-
-# Generate Xcode project and build
-xcodegen generate
-xcodebuild -project Sasayaku.xcodeproj -scheme Sasayaku -configuration Release build
-```
-
-The app runs as a menu bar icon. Press **Option+Space** to toggle recording.
-
-Config location: `~/Library/Application Support/Sasayaku/config.json`
-
-### Linux (GNOME/Wayland)
-
-**Prerequisites**: GTK4, libadwaita, PipeWire, Meson, Vulkan (GPU acceleration)
-
-```bash
-# Install dependencies (Ubuntu/Fedora)
-sudo apt install build-essential meson pkg-config cmake
-sudo apt install libgtk-4-dev libadwaita-1-dev libgio-2.0-dev
-sudo apt install libpipewire-0.3-dev libspa-0.2-dev
-sudo apt install libcurl4-openssl-dev nlohmann-json3-dev
-sudo apt install glslc libvulkan-dev mesa-vulkan-drivers  # GPU acceleration via Vulkan
-sudo apt install ydotool  # Optional: for auto-pasting
-
-# Build whisper.cpp with the Vulkan GPU backend (AMD/Intel/NVIDIA via the Vulkan loader)
-git submodule update --init --recursive
-cd whisper.cpp && mkdir build && cd build
-cmake .. -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
-cmake --build . -j$(nproc)
-cd ../..
-
-# Build Sasayaku
-meson setup build
+# Build and install Sasayaku to ~/.local
+meson setup build --prefix="$HOME/.local"
 meson compile -C build
-
-# Install the daemon + D-Bus service file (user prefix, no sudo)
-meson configure build -Dprefix="$HOME/.local"
 meson install -C build
 
 # Install the GNOME Shell extension
 ./gnome-extension/install.sh
 ```
 
-Then **log out and back in** (Wayland only loads new extensions at login) and enable it:
+Log out and back in, then enable the extension:
 
 ```bash
 gnome-extensions enable sasayaku@wmeddie.github
 ```
 
-The extension provides a top-bar mic indicator, the recording HUD, and a global hotkey (default **Ctrl+Alt+Space**). It **auto-starts the daemon** via D-Bus activation — no need to run it manually. Adjust the hotkey and review settings in the extension's preferences.
+Download a Whisper model from the [whisper.cpp Hugging Face repo](https://huggingface.co/ggerganov/whisper.cpp/tree/main) into `~/.local/share/sasayaku/models/`, or run `./scripts/setup.sh --configure-only`.
 
-Config location: `~/.config/sasayaku/config.json`
+| Model | Size | Speed | Quality |
+|-------|------|-------|---------|
+| `ggml-tiny.en.bin` | 75 MB | Fastest | Basic (English) |
+| `ggml-base.en.bin` | 142 MB | Fast | Good (English) |
+| `ggml-small.bin` | 466 MB | Moderate | Better (Multilingual) |
+| `ggml-large-v3-turbo.bin` | 1.6 GB | Fast–Moderate | Excellent (Multilingual, recommended) |
+| `ggml-large-v3.bin` | 3.1 GB | Slowest | Best (Multilingual) |
 
-### Windows
+Config location: `$XDG_CONFIG_HOME/sasayaku/config.json` (default `~/.config/sasayaku/config.json`).
+
+### macOS *(Dictation available; Guide / Yudo coming soon)*
+
+**Prerequisites**: Xcode, Homebrew
+
+```bash
+brew install xcodegen
+git submodule update --init --recursive
+cd macos && ./build.sh
+```
+
+The app runs as a menu bar icon. Press **Option+Space** to toggle recording.
+Config location: `~/Library/Application Support/Sasayaku/config.json`
+
+### Windows *(Dictation available; Guide / Yudo coming soon)*
 
 **Prerequisites**: Visual Studio with C++ workload, CMake, curl
 
 ```bash
-# Build whisper.cpp
 git submodule update --init --recursive
-cd whisper.cpp && mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-cmake --build . --config Release
-cd ..\..
-
-# Build Sasayaku
-cd windows
-mkdir build && cd build
-cmake ..
-cmake --build . --config Release
+cmake -S whisper.cpp -B whisper.cpp/build -DCMAKE_BUILD_TYPE=Release
+cmake --build whisper.cpp/build --config Release
+windows\build.bat
 ```
 
-Or use the build script: `windows\build.bat`
-
 Press **Alt+Space** to toggle recording. The app lives in the system tray.
-
 Config location: `%APPDATA%\Sasayaku\config.json`
 
-## Modes
+## Modes & Translation
 
-Sasayaku processes transcriptions through configurable AI modes. Each mode has a **system prompt** (sets the AI's role) and a **user message template** (defaults to `{transcript}`).
-
-### Built-in Modes
+Sasayaku processes transcriptions through configurable AI modes. Each mode has a **system prompt** and a **user message template** (default `{transcript}`).
 
 | Mode | Description |
 |------|-------------|
@@ -168,55 +190,41 @@ Sasayaku processes transcriptions through configurable AI modes. Each mode has a
 | **Email** | Formats speech as a professional email |
 | **Note** | Converts speech to organized bullet-point notes |
 | **Prompt** | Turns speech into a well-structured AI prompt |
-| **Super** | Uses clipboard content as context for processing |
+| **Super** | Uses clipboard content as context (`{clipboard}`) |
 | **Code** | Generates or explains code from speech |
+| **Guide (Yudo)** | Live hands-free voice-and-vision desktop assistant *(Linux GNOME)* |
 
-### Custom Modes
+### Translation before mode processing (GNOME)
 
-Create any mode you need in Settings > Modes. Examples:
+Set **Translate to** in **Preferences → Daemon Settings → Translation** (e.g., `Japanese` or `Spanish`), then toggle **Translate to …** directly from the panel menu, or click **Translate once** on any transcription result.
 
-**Business Japanese translator**:
-- System: `You are a translator. Translate the user's spoken English into formal business Japanese (敬語). Output only the Japanese translation.`
-- User: `{transcript}`
-
-**Git commit message**:
-- System: `You write concise git commit messages. Given a description of changes, output a conventional commit message.`
-- User: `{transcript}`
-
-### App-Aware Switching
-
-Modes can auto-activate based on the foreground app. Configure `auto_apps` in the config file or the Modes editor.
+Pipeline: Whisper transcription → vocabulary replacements → LLM translation → selected mode.
 
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────┐
-│                  Shared C++ Core                 │
-│  whisper.cpp │ Audio Processor │ OpenAI Client   │
-│  Mode Manager │ Recording Coordinator │ Config   │
-└──────────────────┬───────────────────────────────┘
-                   │
-    ┌──────────────┼──────────────┐
-    │              │              │
-┌───┴───┐    ┌────┴────┐   ┌────┴─────┐
-│ Linux │    │  macOS  │   │ Windows  │
-│ GTK4  │    │ SwiftUI │   │  Win32   │
-│PipeWire│   │AVAudio  │   │ WASAPI   │
-│ D-Bus │    │ Carbon  │   │ GDI+     │
-└───────┘    └─────────┘   └──────────┘
+┌──────────────────────────────────────────────────────────┐
+│                     Shared C++17 Core                    │
+│  whisper.cpp │ PipeWire Audio │ OpenAI VLM/LLM Client    │
+│  Guide (Yudo) Agent + VAD │ OmniVoice TTS │ Config       │
+└──────────────────────────┬───────────────────────────────┘
+                           │
+        ┌──────────────────┼──────────────────┐
+        │                  │                  │
+┌───────┴───────┐   ┌──────┴──────┐    ┌──────┴──────┐
+│ Linux (GNOME) │   │    macOS    │    │   Windows   │
+│  GNOME Shell  │   │   SwiftUI   │    │    Win32    │
+│  Extension    │   │   AVAudio   │    │   WASAPI    │
+│  ShellBridge  │   │  (Yudo soon)│    │ (Yudo soon) │
+│  Overlay/HUD  │   │             │    │             │
+└───────────────┘   └─────────────┘    └─────────────┘
 ```
 
-The core transcription engine, AI client, mode manager, and config system are shared C++17 code. Each platform provides:
-
-- **Audio capture** — PipeWire (Linux), AVAudioEngine (macOS), WASAPI (Windows)
-- **Clipboard** — GTK (Linux), NSPasteboard (macOS), Win32 (Windows)
-- **Auto-paste** — ydotool (Linux), CGEvent (macOS), SendInput (Windows)
-- **Window tracking** — GNOME Shell (Linux), NSWorkspace (macOS), Win32 (Windows)
-- **UI** — GTK4 (Linux), SwiftUI + floating NSPanel (macOS), GDI+ overlay (Windows)
+On Linux GNOME Wayland, the extension provides a native `org.sasayaku.ShellBridge` D-Bus bridge inside GNOME Shell using `Shell.Screenshot`, `Clutter.Seat` virtual pointer/keyboard devices, and click-through `St.DrawingArea` overlays for glowing indicators, reticles, inline confirmations, and temporary visual annotations.
 
 ## Configuration
 
-### Example config
+Example `~/.config/sasayaku/config.json`:
 
 ```json
 {
@@ -225,20 +233,43 @@ The core transcription engine, AI client, mode manager, and config system are sh
     "api_key": "ollama",
     "model": "qwen3:0.6b",
     "temperature": 0.7,
-    "max_tokens": 2048
+    "max_tokens": 2048,
+    "timeout_seconds": 30
   },
   "whisper": {
-    "model_path": "/path/to/ggml-small.bin",
+    "model_path": "/home/user/.local/share/sasayaku/models/ggml-large-v3-turbo.bin",
     "use_gpu": true,
-    "language": "en"
+    "gpu_device": 0,
+    "n_threads": 4,
+    "language": "auto"
   },
-  "modes": {
-    "email": {
-      "name": "Email Mode",
-      "use_ai": true,
-      "prompt": "You are a professional email writer...",
-      "user_template": "{transcript}",
-      "auto_apps": ["thunderbird", "outlook.exe", "com.apple.mail"]
+  "audio": {
+    "device_name": ""
+  },
+  "translation": {
+    "enabled": false,
+    "target_language": "Japanese"
+  },
+  "computer_use": {
+    "base_url": "http://localhost:11434/v1",
+    "api_key": "ollama",
+    "model": "qwen2.5vl:7b",
+    "temperature": 0.4,
+    "max_tokens": 1024,
+    "timeout_seconds": 90,
+    "enable_thinking": false,
+    "max_steps": 25,
+    "image_max_dim": 1280,
+    "confirm_risky": true,
+    "vad_barge_in": true,
+    "vad_threshold": 0.014,
+    "vad_silence_ms": 900,
+    "tts": {
+      "enabled": false,
+      "url": "http://localhost:8091",
+      "voice_id": "default",
+      "speed": 1.0,
+      "timeout_seconds": 15
     }
   },
   "vocabulary": {
@@ -251,8 +282,16 @@ The core transcription engine, AI client, mode manager, and config system are sh
 
 ### Template Variables
 
-- `{transcript}` — the transcribed speech
+- `{transcript}` — transcribed speech (or translated text when translation is enabled)
+- `{target_language}` — translation language when enabled
 - `{clipboard}` — current clipboard content (for modes with `requires_clipboard: true`)
+
+## Running Tests
+
+```bash
+meson test -C build --print-errorlogs
+python3 tests/shell_ui_smoke/run.py   # Headless GNOME Shell UI smoke test
+```
 
 ## License
 
@@ -261,4 +300,5 @@ GPL-3.0 — see [LICENSE](LICENSE) for details.
 ## Credits
 
 - [whisper.cpp](https://github.com/ggerganov/whisper.cpp) by Georgi Gerganov
-- [Ollama](https://ollama.com) for local LLM inference
+- [Ollama](https://ollama.com) & [llama.cpp](https://github.com/ggml-org/llama.cpp) for local LLM/VLM inference
+- [OmniVoice](https://github.com/k2-fsa/OmniVoice) for local neural TTS

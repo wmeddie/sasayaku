@@ -10,6 +10,10 @@ static const char* DBUS_INTROSPECTION_XML =
     "    <method name='StopRecording'/>"
     "    <method name='ToggleRecording'/>"
     "    <method name='Quit'/>"
+    "    <method name='TranslateText'>"
+    "      <arg type='s' name='text' direction='in'/>"
+    "      <arg type='s' name='translation' direction='out'/>"
+    "    </method>"
     "    <method name='GetStatus'>"
     "      <arg type='s' name='status' direction='out'/>"
     "    </method>"
@@ -21,6 +25,33 @@ static const char* DBUS_INTROSPECTION_XML =
     "    </method>"
     "    <method name='SetMode'>"
     "      <arg type='s' name='mode_id' direction='in'/>"
+    "    </method>"
+    "    <method name='StartAgent'>"
+    "      <arg type='s' name='instruction' direction='in'/>"
+    "      <arg type='b' name='started' direction='out'/>"
+    "      <arg type='s' name='error' direction='out'/>"
+    "    </method>"
+    "    <method name='StartLiveSession'>"
+    "      <arg type='b' name='started' direction='out'/>"
+    "      <arg type='s' name='error' direction='out'/>"
+    "    </method>"
+    "    <method name='ToggleGuide'>"
+    "      <arg type='b' name='active' direction='out'/>"
+    "      <arg type='s' name='error' direction='out'/>"
+    "    </method>"
+    "    <method name='SteerAgent'>"
+    "      <arg type='s' name='instruction' direction='in'/>"
+    "      <arg type='b' name='accepted' direction='out'/>"
+    "    </method>"
+    "    <method name='PauseAgent'/>"
+    "    <method name='ResumeAgent'/>"
+    "    <method name='CancelAgent'/>"
+    "    <method name='ApproveAgentAction'>"
+    "      <arg type='s' name='confirm_id' direction='in'/>"
+    "      <arg type='b' name='allowed' direction='in'/>"
+    "    </method>"
+    "    <method name='GetAgentState'>"
+    "      <arg type='s' name='state' direction='out'/>"
     "    </method>"
     "    <signal name='RecordingStarted'/>"
     "    <signal name='RecordingStopped'/>"
@@ -35,6 +66,24 @@ static const char* DBUS_INTROSPECTION_XML =
     "    </signal>"
     "    <signal name='Error'>"
     "      <arg type='s' name='message'/>"
+    "    </signal>"
+    "    <signal name='AgentStateChanged'>"
+    "      <arg type='s' name='state'/>"
+    "      <arg type='s' name='detail_json'/>"
+    "    </signal>"
+    "    <signal name='AgentStep'>"
+    "      <arg type='i' name='step'/>"
+    "      <arg type='i' name='max_steps'/>"
+    "      <arg type='s' name='action_summary'/>"
+    "      <arg type='s' name='thought'/>"
+    "    </signal>"
+    "    <signal name='AgentConfirmRequest'>"
+    "      <arg type='s' name='confirm_id'/>"
+    "      <arg type='s' name='summary'/>"
+    "    </signal>"
+    "    <signal name='AgentFinished'>"
+    "      <arg type='b' name='success'/>"
+    "      <arg type='s' name='summary'/>"
     "    </signal>"
     "  </interface>"
     "</node>";
@@ -77,6 +126,9 @@ void DBusService::on_bus_acquired(GDBusConnection* connection, const gchar* name
     auto* service = static_cast<DBusService*>(user_data);
     service->connection_ = connection;
     service->register_object();
+    if (service->bus_acquired_cb_) {
+        service->bus_acquired_cb_(connection);
+    }
     std::cout << "D-Bus acquired: " << name << std::endl;
 }
 
@@ -171,6 +223,26 @@ void DBusService::handle_method_call(
         }
         g_dbus_method_invocation_return_value(invocation, nullptr);
     }
+    else if (g_strcmp0(method_name, "TranslateText") == 0) {
+        const gchar* text = nullptr;
+        g_variant_get(parameters, "(&s)", &text);
+        if (!service->translate_text_cb_) {
+            g_dbus_method_invocation_return_dbus_error(invocation,
+                "org.sasayaku.Daemon.TranslationFailed", "Translation is unavailable.");
+            return;
+        }
+        // GDBus method invocations can be completed asynchronously from a
+        // worker; retain this one until the LLM request has finished.
+        g_object_ref(invocation);
+        service->translate_text_cb_(text, [invocation](const std::string& result, const std::string& error) {
+            if (error.empty())
+                g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", result.c_str()));
+            else
+                g_dbus_method_invocation_return_dbus_error(invocation,
+                    "org.sasayaku.Daemon.TranslationFailed", error.c_str());
+            g_object_unref(invocation);
+        });
+    }
     else if (g_strcmp0(method_name, "Quit") == 0) {
         if (service->quit_callback_) {
             service->quit_callback_();
@@ -185,6 +257,87 @@ void DBusService::handle_method_call(
         g_dbus_method_invocation_return_value(
             invocation,
             g_variant_new("(s)", status.c_str())
+        );
+    }
+    else if (g_strcmp0(method_name, "StartAgent") == 0) {
+        const gchar* instruction = nullptr;
+        g_variant_get(parameters, "(&s)", &instruction);
+        std::string err;
+        bool ok = false;
+        if (service->start_agent_cb_ && instruction) {
+            ok = service->start_agent_cb_(instruction, &err);
+        } else {
+            err = "Computer Use agent unavailable";
+        }
+        g_dbus_method_invocation_return_value(
+            invocation,
+            g_variant_new("(bs)", ok ? TRUE : FALSE, err.c_str())
+        );
+    }
+    else if (g_strcmp0(method_name, "StartLiveSession") == 0) {
+        std::string err;
+        bool ok = false;
+        if (service->start_live_session_cb_) {
+            ok = service->start_live_session_cb_(&err);
+        } else {
+            err = "Guide (Yudo) live session unavailable";
+        }
+        g_dbus_method_invocation_return_value(
+            invocation,
+            g_variant_new("(bs)", ok ? TRUE : FALSE, err.c_str())
+        );
+    }
+    else if (g_strcmp0(method_name, "ToggleGuide") == 0) {
+        std::string err;
+        bool active = false;
+        if (service->toggle_guide_cb_) {
+            active = service->toggle_guide_cb_(&err);
+        } else {
+            err = "Guide (Yudo) live session unavailable";
+        }
+        g_dbus_method_invocation_return_value(
+            invocation,
+            g_variant_new("(bs)", active ? TRUE : FALSE, err.c_str())
+        );
+    }
+    else if (g_strcmp0(method_name, "SteerAgent") == 0) {
+        const gchar* instruction = nullptr;
+        g_variant_get(parameters, "(&s)", &instruction);
+        bool ok = service->steer_agent_cb_ && instruction && service->steer_agent_cb_(instruction);
+        g_dbus_method_invocation_return_value(
+            invocation,
+            g_variant_new("(b)", ok ? TRUE : FALSE)
+        );
+    }
+    else if (g_strcmp0(method_name, "PauseAgent") == 0) {
+        if (service->pause_agent_cb_) service->pause_agent_cb_();
+        g_dbus_method_invocation_return_value(invocation, nullptr);
+    }
+    else if (g_strcmp0(method_name, "ResumeAgent") == 0) {
+        if (service->resume_agent_cb_) service->resume_agent_cb_();
+        g_dbus_method_invocation_return_value(invocation, nullptr);
+    }
+    else if (g_strcmp0(method_name, "CancelAgent") == 0) {
+        if (service->cancel_agent_cb_) service->cancel_agent_cb_();
+        g_dbus_method_invocation_return_value(invocation, nullptr);
+    }
+    else if (g_strcmp0(method_name, "ApproveAgentAction") == 0) {
+        const gchar* confirm_id = nullptr;
+        gboolean allowed = FALSE;
+        g_variant_get(parameters, "(&sb)", &confirm_id, &allowed);
+        if (service->approve_agent_cb_ && confirm_id) {
+            service->approve_agent_cb_(confirm_id, allowed == TRUE);
+        }
+        g_dbus_method_invocation_return_value(invocation, nullptr);
+    }
+    else if (g_strcmp0(method_name, "GetAgentState") == 0) {
+        std::string state = "idle";
+        if (service->get_agent_state_cb_) {
+            state = service->get_agent_state_cb_();
+        }
+        g_dbus_method_invocation_return_value(
+            invocation,
+            g_variant_new("(s)", state.c_str())
         );
     }
 }
@@ -274,6 +427,42 @@ void DBusService::emit_error(const std::string& message) {
         connection_, nullptr, "/org/sasayaku/Daemon", "org.sasayaku.Daemon",
         "Error", g_variant_new("(s)", message.c_str()), &error);
     if (error) { std::cerr << "Error emitting Error: " << error->message << std::endl; g_error_free(error); }
+}
+
+void DBusService::emit_agent_state_changed(const std::string& state, const std::string& detail_json) {
+    if (!connection_) return;
+    GError* error = nullptr;
+    g_dbus_connection_emit_signal(
+        connection_, nullptr, "/org/sasayaku/Daemon", "org.sasayaku.Daemon",
+        "AgentStateChanged", g_variant_new("(ss)", state.c_str(), detail_json.c_str()), &error);
+    if (error) { std::cerr << "Error emitting AgentStateChanged: " << error->message << std::endl; g_error_free(error); }
+}
+
+void DBusService::emit_agent_step(int step, int max_steps, const std::string& action_summary, const std::string& thought) {
+    if (!connection_) return;
+    GError* error = nullptr;
+    g_dbus_connection_emit_signal(
+        connection_, nullptr, "/org/sasayaku/Daemon", "org.sasayaku.Daemon",
+        "AgentStep", g_variant_new("(iiss)", step, max_steps, action_summary.c_str(), thought.c_str()), &error);
+    if (error) { std::cerr << "Error emitting AgentStep: " << error->message << std::endl; g_error_free(error); }
+}
+
+void DBusService::emit_agent_confirm_request(const std::string& confirm_id, const std::string& summary) {
+    if (!connection_) return;
+    GError* error = nullptr;
+    g_dbus_connection_emit_signal(
+        connection_, nullptr, "/org/sasayaku/Daemon", "org.sasayaku.Daemon",
+        "AgentConfirmRequest", g_variant_new("(ss)", confirm_id.c_str(), summary.c_str()), &error);
+    if (error) { std::cerr << "Error emitting AgentConfirmRequest: " << error->message << std::endl; g_error_free(error); }
+}
+
+void DBusService::emit_agent_finished(bool success, const std::string& summary) {
+    if (!connection_) return;
+    GError* error = nullptr;
+    g_dbus_connection_emit_signal(
+        connection_, nullptr, "/org/sasayaku/Daemon", "org.sasayaku.Daemon",
+        "AgentFinished", g_variant_new("(bs)", success ? TRUE : FALSE, summary.c_str()), &error);
+    if (error) { std::cerr << "Error emitting AgentFinished: " << error->message << std::endl; g_error_free(error); }
 }
 
 } // namespace sasayaku

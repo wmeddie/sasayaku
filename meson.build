@@ -54,6 +54,17 @@ if ggml_vulkan_found.found()
   whisper_rpaths += '-Wl,-rpath,' + ggml_vulkan_libdir
 endif
 
+# Optional local OpenVINO + Intel NPU runtime under <datadir>/sasayaku/npu-runtime.
+# Use --disable-new-dtags so DT_RPATH propagates to dlopen() calls inside libze_loader.
+fs = import('fs')
+npu_runtime_dir = get_option('prefix') / get_option('datadir') / 'sasayaku' / 'npu-runtime'
+npu_driver_libdir = npu_runtime_dir / 'npu-driver' / 'usr' / 'lib' / 'x86_64-linux-gnu'
+openvino_libdir = npu_runtime_dir / 'openvino' / 'runtime' / 'lib' / 'intel64'
+openvino_tbb_libdir = npu_runtime_dir / 'openvino' / 'runtime' / '3rdparty' / 'tbb' / 'lib'
+if fs.is_dir(npu_driver_libdir) and fs.is_dir(openvino_libdir)
+  whisper_rpaths = ['-Wl,--disable-new-dtags', '-Wl,-rpath,' + npu_driver_libdir, '-Wl,-rpath,' + openvino_libdir, '-Wl,-rpath,' + openvino_tbb_libdir] + whisper_rpaths
+endif
+
 if whisper_found.found()
   # Bundle whisper + ggml and bake in an rpath so the daemon finds the .so's at runtime.
   whisper_lib = declare_dependency(

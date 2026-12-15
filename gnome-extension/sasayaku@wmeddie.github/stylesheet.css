@@ -65,6 +65,15 @@
     spacing: 8px;
 }
 
+.sasayaku-translation {
+    spacing: 12px;
+}
+
+.sasayaku-translation-label {
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.75);
+}
+
 .sasayaku-button {
     padding: 7px 14px;
     border-radius: 9px;
@@ -84,3 +93,101 @@
 }
 
 .sasayaku-button-primary:hover { background-color: #2b95ff; }
+
+/* Guide (Yudo) floating control bar */
+.sasayaku-yudo-bar {
+    background-color: rgba(18, 20, 26, 0.93);
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    border-radius: 16px;
+    padding: 10px 14px;
+    spacing: 8px;
+    color: #ffffff;
+    box-shadow: 0 10px 32px 0 rgba(0, 0, 0, 0.52);
+}
+
+.sasayaku-yudo-top {
+    spacing: 8px;
+}
+
+.sasayaku-yudo-title {
+    font-size: 13px;
+    font-weight: bold;
+    color: #f8fafc;
+}
+
+.sasayaku-yudo-detail {
+    font-size: 12px;
+    color: rgba(226, 232, 240, 0.86);
+}
+
+.sasayaku-yudo-dot-listening { background-color: #30d192; }
+.sasayaku-yudo-dot-acting { background-color: #38bdf8; }
+.sasayaku-yudo-dot-bargein { background-color: #a855f7; }
+.sasayaku-yudo-dot-confirm { background-color: #ff9f0a; }
+.sasayaku-yudo-dot-danger { background-color: #ff453a; }
+.sasayaku-yudo-dot-done { background-color: #30d158; }
+.sasayaku-yudo-dot-idle { background-color: rgba(255, 255, 255, 0.4); }
+
+.sasayaku-yudo-vad {
+    font-size: 10px;
+    font-weight: bold;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background-color: rgba(56, 189, 248, 0.18);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #7dd3fc;
+}
+
+.sasayaku-yudo-vad-live {
+    background-color: rgba(168, 85, 247, 0.30);
+    border: 1px solid rgba(192, 132, 252, 0.85);
+    color: #f3e8ff;
+}
+
+.sasayaku-yudo-btn {
+    padding: 4px 10px;
+    border-radius: 8px;
+    background-color: rgba(255, 255, 255, 0.11);
+    color: rgba(255, 255, 255, 0.94);
+    font-size: 12px;
+    font-weight: bold;
+    transition-duration: 120ms;
+}
+
+.sasayaku-yudo-btn:hover { background-color: rgba(255, 255, 255, 0.20); }
+.sasayaku-yudo-btn:active { background-color: rgba(255, 255, 255, 0.28); }
+
+.sasayaku-yudo-btn-primary {
+    background-color: #0a84ff;
+    color: #ffffff;
+}
+
+.sasayaku-yudo-btn-primary:hover {
+    background-color: #2b95ff;
+}
+
+.sasayaku-yudo-btn-danger {
+    background-color: rgba(255, 69, 58, 0.26);
+    border: 1px solid rgba(255, 69, 58, 0.55);
+    color: #ffd0cd;
+}
+
+.sasayaku-yudo-btn-danger:hover {
+    background-color: rgba(255, 69, 58, 0.44);
+}
+
+.sasayaku-yudo-confirm {
+    spacing: 8px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(255, 159, 10, 0.35);
+}
+
+.sasayaku-yudo-confirm-text {
+    font-size: 12px;
+    font-weight: bold;
+    color: #ffd180;
+}
+
+.sasayaku-agent-active {
+    color: #38bdf8;
+}

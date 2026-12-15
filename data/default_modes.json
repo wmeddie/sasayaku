@@ -55,6 +55,14 @@
       "prompt": "You are a coding assistant. Convert the user's spoken description into clean, well-commented code or a clear technical explanation. Use proper formatting and best practices. Output only the code or explanation.",
       "user_template": "{transcript}",
       "auto_apps": ["code", "cursor", "vscode", "codium", "vim", "neovim", "emacs"]
+    },
+    "computer_use": {
+      "name": "Guide (Yudo)",
+      "description": "Voice-driven local desktop guide and visual assistant",
+      "use_ai": false,
+      "prompt": "",
+      "user_template": "{transcript}",
+      "auto_apps": []
     }
   },
   "vocabulary": {

@@ -41,10 +41,13 @@ ConfigManager::ConfigManager() {
 #ifdef __APPLE__
         config_path_ = home + "/Library/Application Support/Sasayaku/config.json";
 #else
-        config_path_ = home + "/.config/sasayaku/config.json";
+        const char* config_home = getenv("XDG_CONFIG_HOME");
+        config_path_ = (config_home && config_home[0] == '/' ? std::string(config_home) : home + "/.config")
+            + "/sasayaku/config.json";
 #endif
     }
 #endif
+    initialize_defaults();
 }
 
 ConfigManager::~ConfigManager() {
@@ -66,7 +69,9 @@ std::string ConfigManager::get_data_dir() const {
 #ifdef __APPLE__
         return std::string(home_env) + "/Library/Application Support/Sasayaku";
 #else
-        return std::string(home_env) + "/.local/share/sasayaku";
+        const char* data_home = getenv("XDG_DATA_HOME");
+        return (data_home && data_home[0] == '/' ? std::string(data_home) : std::string(home_env) + "/.local/share")
+            + "/sasayaku";
 #endif
     }
 #endif
@@ -74,6 +79,7 @@ std::string ConfigManager::get_data_dir() const {
 }
 
 void ConfigManager::initialize_defaults() {
+    config_ = Config{};
     // Set default API config
     config_.api.base_url = "http://localhost:11434/v1/";
     config_.api.api_key = "ollama";
@@ -170,6 +176,13 @@ void ConfigManager::initialize_defaults() {
     code_mode.auto_apps = {"code", "cursor", "vscode", "codium", "vim", "neovim", "emacs"};
 #endif
     config_.modes["code"] = code_mode;
+
+    // Guide (Yudo) mode — drives the local multimodal desktop agent
+    ModeConfig computer_use_mode;
+    computer_use_mode.name = "Guide (Yudo)";
+    computer_use_mode.description = "Voice-driven local desktop guide and visual assistant";
+    computer_use_mode.use_ai = false;
+    config_.modes["computer_use"] = computer_use_mode;
 }
 
 bool ConfigManager::load() {
@@ -191,14 +204,16 @@ bool ConfigManager::save() {
 bool ConfigManager::load_json(const std::string& path) {
     std::ifstream file(path);
     if (!file.is_open()) {
-        // File doesn't exist, use defaults
-        initialize_defaults();
         return false;
     }
 
+    const Config previous = config_;
     try {
         json j;
         file >> j;
+        if (!j.is_object()) return false;
+        // Loading is a fresh snapshot, not an overlay on the previous recording.
+        initialize_defaults();
 
         // Load API config
         if (j.contains("api")) {
@@ -208,6 +223,56 @@ bool ConfigManager::load_json(const std::string& path) {
             if (api.contains("model")) config_.api.model = api["model"];
             if (api.contains("temperature")) config_.api.temperature = api["temperature"];
             if (api.contains("max_tokens")) config_.api.max_tokens = api["max_tokens"];
+            if (api.contains("timeout_seconds")) config_.api.timeout_seconds = api["timeout_seconds"];
+        }
+
+        if (j.contains("audio")) {
+            const auto& audio = j["audio"];
+            if (audio.contains("device_name")) config_.audio.device_name = audio["device_name"];
+        }
+
+        if (j.contains("translation")) {
+            const auto& translation = j["translation"];
+            if (translation.contains("enabled")) config_.translation.enabled = translation["enabled"];
+            if (translation.contains("target_language"))
+                config_.translation.target_language = translation["target_language"];
+        }
+
+        if (j.contains("computer_use")) {
+            const auto& cu = j["computer_use"];
+            if (!cu.is_object()) {
+                config_ = previous;
+                return false;
+            }
+            if (cu.contains("base_url")) config_.computer_use.base_url = cu["base_url"];
+            if (cu.contains("api_key")) config_.computer_use.api_key = cu["api_key"];
+            if (cu.contains("model")) config_.computer_use.model = cu["model"];
+            if (cu.contains("temperature")) config_.computer_use.temperature = cu["temperature"];
+            if (cu.contains("max_tokens")) config_.computer_use.max_tokens = cu["max_tokens"];
+            if (cu.contains("timeout_seconds")) config_.computer_use.timeout_seconds = cu["timeout_seconds"];
+            if (cu.contains("enable_thinking")) config_.computer_use.enable_thinking = cu["enable_thinking"];
+            if (cu.contains("max_steps")) config_.computer_use.max_steps = cu["max_steps"];
+            if (cu.contains("step_delay_ms")) config_.computer_use.step_delay_ms = cu["step_delay_ms"];
+            if (cu.contains("image_max_dim")) config_.computer_use.image_max_dim = cu["image_max_dim"];
+            if (cu.contains("jpeg_quality")) config_.computer_use.jpeg_quality = cu["jpeg_quality"];
+            if (cu.contains("action_preview_ms")) config_.computer_use.action_preview_ms = cu["action_preview_ms"];
+            if (cu.contains("max_image_history")) config_.computer_use.max_image_history = cu["max_image_history"];
+            if (cu.contains("confirm_risky")) config_.computer_use.confirm_risky = cu["confirm_risky"];
+            if (cu.contains("vad_barge_in")) config_.computer_use.vad_barge_in = cu["vad_barge_in"];
+            if (cu.contains("vad_threshold")) config_.computer_use.vad_threshold = cu["vad_threshold"];
+            if (cu.contains("vad_silence_ms")) config_.computer_use.vad_silence_ms = cu["vad_silence_ms"];
+            if (cu.contains("tts")) {
+                const auto& tts = cu["tts"];
+                if (!tts.is_object()) {
+                    config_ = previous;
+                    return false;
+                }
+                if (tts.contains("enabled")) config_.computer_use.tts.enabled = tts["enabled"];
+                if (tts.contains("url")) config_.computer_use.tts.url = tts["url"];
+                if (tts.contains("voice_id")) config_.computer_use.tts.voice_id = tts["voice_id"];
+                if (tts.contains("speed")) config_.computer_use.tts.speed = tts["speed"];
+                if (tts.contains("timeout_seconds")) config_.computer_use.tts.timeout_seconds = tts["timeout_seconds"];
+            }
         }
 
         // Load whisper config
@@ -218,13 +283,15 @@ bool ConfigManager::load_json(const std::string& path) {
             if (whisper.contains("gpu_device")) config_.whisper.gpu_device = whisper["gpu_device"];
             if (whisper.contains("n_threads")) config_.whisper.n_threads = whisper["n_threads"];
             if (whisper.contains("language")) config_.whisper.language = whisper["language"];
+            if (whisper.contains("openvino_device")) config_.whisper.openvino_device = whisper["openvino_device"];
+            if (whisper.contains("openvino_cache_dir")) config_.whisper.openvino_cache_dir = whisper["openvino_cache_dir"];
         }
 
         // Load modes
         if (j.contains("modes")) {
             auto& modes = j["modes"];
             for (auto& [key, value] : modes.items()) {
-                ModeConfig mode;
+                ModeConfig mode = config_.modes.count(key) ? config_.modes.at(key) : ModeConfig{};
                 if (value.contains("name")) mode.name = value["name"];
                 if (value.contains("description")) mode.description = value["description"];
                 if (value.contains("use_ai")) mode.use_ai = value["use_ai"];
@@ -249,11 +316,24 @@ bool ConfigManager::load_json(const std::string& path) {
             config_.default_mode = j["default_mode"];
         }
 
+        if ((config_.translation.enabled &&
+             config_.translation.target_language.find_first_not_of(" \t\r\n") == std::string::npos) ||
+            config_.translation.target_language.size() > 100 ||
+            config_.whisper.n_threads < 1 || config_.whisper.gpu_device < 0 ||
+            config_.api.max_tokens < 1 || config_.api.timeout_seconds < 1 ||
+            config_.computer_use.max_steps < 1 || config_.computer_use.image_max_dim < 320 ||
+            config_.computer_use.timeout_seconds < 1 ||
+            !config_.modes.count(config_.default_mode)) {
+            std::cerr << "Invalid configuration settings" << std::endl;
+            config_ = previous;
+            return false;
+        }
+
         return true;
 
     } catch (const json::exception& e) {
         std::cerr << "Error parsing config: " << e.what() << std::endl;
-        initialize_defaults();
+        config_ = previous;
         return false;
     }
 }
@@ -277,6 +357,7 @@ bool ConfigManager::save_json(const std::string& path) {
         j["api"]["model"] = config_.api.model;
         j["api"]["temperature"] = config_.api.temperature;
         j["api"]["max_tokens"] = config_.api.max_tokens;
+        j["api"]["timeout_seconds"] = config_.api.timeout_seconds;
 
         // Save whisper config
         j["whisper"]["model_path"] = config_.whisper.model_path;
@@ -284,6 +365,38 @@ bool ConfigManager::save_json(const std::string& path) {
         j["whisper"]["gpu_device"] = config_.whisper.gpu_device;
         j["whisper"]["n_threads"] = config_.whisper.n_threads;
         j["whisper"]["language"] = config_.whisper.language;
+        if (!config_.whisper.openvino_device.empty()) {
+            j["whisper"]["openvino_device"] = config_.whisper.openvino_device;
+        }
+        if (!config_.whisper.openvino_cache_dir.empty()) {
+            j["whisper"]["openvino_cache_dir"] = config_.whisper.openvino_cache_dir;
+        }
+        j["audio"]["device_name"] = config_.audio.device_name;
+        j["translation"]["enabled"] = config_.translation.enabled;
+        j["translation"]["target_language"] = config_.translation.target_language;
+
+        j["computer_use"]["base_url"] = config_.computer_use.base_url;
+        j["computer_use"]["api_key"] = config_.computer_use.api_key;
+        j["computer_use"]["model"] = config_.computer_use.model;
+        j["computer_use"]["temperature"] = config_.computer_use.temperature;
+        j["computer_use"]["max_tokens"] = config_.computer_use.max_tokens;
+        j["computer_use"]["timeout_seconds"] = config_.computer_use.timeout_seconds;
+        j["computer_use"]["enable_thinking"] = config_.computer_use.enable_thinking;
+        j["computer_use"]["max_steps"] = config_.computer_use.max_steps;
+        j["computer_use"]["step_delay_ms"] = config_.computer_use.step_delay_ms;
+        j["computer_use"]["image_max_dim"] = config_.computer_use.image_max_dim;
+        j["computer_use"]["jpeg_quality"] = config_.computer_use.jpeg_quality;
+        j["computer_use"]["action_preview_ms"] = config_.computer_use.action_preview_ms;
+        j["computer_use"]["max_image_history"] = config_.computer_use.max_image_history;
+        j["computer_use"]["confirm_risky"] = config_.computer_use.confirm_risky;
+        j["computer_use"]["vad_barge_in"] = config_.computer_use.vad_barge_in;
+        j["computer_use"]["vad_threshold"] = config_.computer_use.vad_threshold;
+        j["computer_use"]["vad_silence_ms"] = config_.computer_use.vad_silence_ms;
+        j["computer_use"]["tts"]["enabled"] = config_.computer_use.tts.enabled;
+        j["computer_use"]["tts"]["url"] = config_.computer_use.tts.url;
+        j["computer_use"]["tts"]["voice_id"] = config_.computer_use.tts.voice_id;
+        j["computer_use"]["tts"]["speed"] = config_.computer_use.tts.speed;
+        j["computer_use"]["tts"]["timeout_seconds"] = config_.computer_use.tts.timeout_seconds;
 
         // Save modes
         json modes_json = json::object();

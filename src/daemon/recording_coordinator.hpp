@@ -37,11 +37,17 @@ public:
 
     // Get audio level
     float get_audio_level() const;
+    std::string get_last_error() const { return engine_->get_last_error(); }
+
+    // Ensure Whisper is loaded and transcribe an in-memory 16kHz mono float buffer
+    TranscriptionResult transcribe_audio_buffer(const AudioBuffer& raw_audio);
 
 private:
     std::unique_ptr<TranscriptionEngine> engine_;
     ConfigManager* config_manager_ = nullptr;
     ModeManager* mode_manager_ = nullptr;
+    std::optional<TranscriptionConfig> active_config_;
+    bool configure_engine();
 
     void on_transcription_complete(
         const TranscriptionResult& result,

@@ -39,6 +39,7 @@ public:
     // Get accumulated audio buffer
     AudioBuffer get_buffer() const;
     void clear_buffer();
+    void set_retain_buffer(bool retain) { retain_buffer_.store(retain, std::memory_order_relaxed); }
 
     // Get last error
     std::string get_last_error() const { return last_error_; }
@@ -54,6 +55,7 @@ private:
     AudioCaptureConfig config_;
     std::atomic<bool> is_recording_{false};
     std::atomic<bool> should_stop_{false};
+    std::atomic<bool> retain_buffer_{true};
 
     AudioBuffer buffer_;
     mutable std::mutex buffer_mutex_;

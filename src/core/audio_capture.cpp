@@ -13,17 +13,18 @@
 
 namespace sasayaku {
 
+// We need a wrapper to pass both capture and stream
+struct PipeWireCallbackData {
+    AudioCapture* capture = nullptr;
+    pw_stream* stream = nullptr;
+};
+
 // Platform-specific PipeWire implementation
 struct AudioCapture::PlatformImpl {
     pw_thread_loop* loop = nullptr;
     pw_context* context = nullptr;
     pw_stream* stream = nullptr;
-};
-
-// We need a wrapper to pass both capture and stream
-struct PipeWireCallbackData {
-    AudioCapture* capture;
-    pw_stream* stream;
+    PipeWireCallbackData callback_data;
 };
 
 static void on_process_callback(void* userdata) {
@@ -54,9 +55,6 @@ static const pw_stream_events stream_events = {
     .process = on_process_callback,
 };
 
-// Store callback data globally per-capture (only one stream per AudioCapture)
-static PipeWireCallbackData g_callback_data;
-
 AudioCapture::AudioCapture()
     : platform_(std::make_unique<PlatformImpl>()) {
 }
@@ -82,13 +80,15 @@ void AudioCapture::cleanup_platform() {
     if (platform_->loop) {
         pw_thread_loop_unlock(platform_->loop);
         pw_thread_loop_stop(platform_->loop);
-        pw_thread_loop_destroy(platform_->loop);
-        platform_->loop = nullptr;
     }
 
     if (platform_->context) {
         pw_context_destroy(platform_->context);
         platform_->context = nullptr;
+    }
+    if (platform_->loop) {
+        pw_thread_loop_destroy(platform_->loop);
+        platform_->loop = nullptr;
     }
 }
 
@@ -146,6 +146,12 @@ bool AudioCapture::start_recording(AudioDataCallback callback) {
 
     pw_thread_loop_lock(platform_->loop);
 
+    // Replace the previous stopped stream before selecting a device again.
+    if (platform_->stream) {
+        pw_stream_destroy(platform_->stream);
+        platform_->stream = nullptr;
+    }
+
     pw_properties* props = pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Capture",
@@ -157,16 +163,20 @@ bool AudioCapture::start_recording(AudioDataCallback callback) {
         pw_properties_set(props, PW_KEY_MEDIA_CATEGORY, "Playback");
         pw_properties_set(props, PW_KEY_STREAM_CAPTURE_SINK, "true");
     }
+    if (!config_.device_name.empty()) {
+        pw_properties_set(props, PW_KEY_TARGET_OBJECT, config_.device_name.c_str());
+    }
 
-    // Set up callback data
-    g_callback_data.capture = this;
+    // Set up callback data owned by this instance's PlatformImpl
+    platform_->callback_data.capture = this;
+    platform_->callback_data.stream = nullptr;
 
     platform_->stream = pw_stream_new_simple(
         pw_thread_loop_get_loop(platform_->loop),
         "sasayaku-capture",
         props,
         &stream_events,
-        &g_callback_data
+        &platform_->callback_data
     );
 
     if (!platform_->stream) {
@@ -175,7 +185,7 @@ bool AudioCapture::start_recording(AudioDataCallback callback) {
         return false;
     }
 
-    g_callback_data.stream = platform_->stream;
+    platform_->callback_data.stream = platform_->stream;
 
     uint8_t buffer[1024];
     spa_pod_builder builder = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
@@ -249,7 +259,7 @@ void AudioCapture::on_process(const float* samples, size_t count) {
         return;
     }
 
-    {
+    if (retain_buffer_.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(buffer_mutex_);
         buffer_.insert(buffer_.end(), samples, samples + count);
     }

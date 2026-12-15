@@ -1,12 +1,15 @@
 import Adw from 'gi://Adw';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import {createDaemonPage} from './daemonPreferences.js';
 
 export default class SasayakuPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
 
-        const page = new Adw.PreferencesPage();
+        window.set_default_size(720, 780);
+        window.search_enabled = true;
+        const page = new Adw.PreferencesPage({title: 'General', icon_name: 'preferences-desktop-keyboard-symbolic'});
         window.add(page);
 
         const shortcutGroup = new Adw.PreferencesGroup({
@@ -24,10 +27,15 @@ export default class SasayakuPreferences extends ExtensionPreferences {
         });
         shortcutGroup.add(row);
 
-        const infoGroup = new Adw.PreferencesGroup({
-            title: 'Daemon settings',
-            description: 'API endpoint, model, microphone and whisper model are configured in ~/.config/sasayaku/config.json and applied by the daemon. A native settings UI is planned.',
+        const abortRow = new Adw.EntryRow({ title: 'Stop Guide (Yudo)' });
+        const currentAbort = settings.get_strv('abort-agent');
+        abortRow.text = currentAbort.length ? currentAbort[0] : '';
+        abortRow.connect('changed', () => {
+            const value = abortRow.text.trim();
+            settings.set_strv('abort-agent', value ? [value] : []);
         });
-        page.add(infoGroup);
+        shortcutGroup.add(abortRow);
+
+        window.add(createDaemonPage(window));
     }
 }

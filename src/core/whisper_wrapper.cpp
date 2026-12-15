@@ -1,7 +1,9 @@
 #include "whisper_wrapper.hpp"
 #include <whisper.h>
-#include <iostream>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <iostream>
 
 namespace sasayaku {
 
@@ -41,6 +43,38 @@ bool WhisperWrapper::initialize(const WhisperConfig& config) {
     if (config.use_gpu) {
         std::cout << "Whisper initialized with GPU support on device "
                   << config.gpu_device << std::endl;
+    } else if (!config.openvino_device.empty()) {
+        // If using Intel NPU and a local user-space driver is installed under the
+        // sasayaku data dir, point Level-Zero at it so D-Bus activation needs no wrapper env.
+        if (config.openvino_device.find("NPU") != std::string::npos &&
+            !std::getenv("ZE_ENABLE_ALT_DRIVERS")) {
+            std::string data_dir;
+            if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0] != '\0') {
+                data_dir = xdg;
+            } else if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
+                data_dir = std::string(home) + "/.local/share";
+            }
+            if (!data_dir.empty()) {
+                std::filesystem::path npu_driver =
+                    std::filesystem::path(data_dir) /
+                    "sasayaku/npu-runtime/npu-driver/usr/lib/x86_64-linux-gnu/libze_intel_npu.so.1";
+                if (std::filesystem::exists(npu_driver)) {
+                    setenv("ZE_ENABLE_ALT_DRIVERS", npu_driver.c_str(), 0);
+                }
+            }
+        }
+        const char* cache_dir = config.openvino_cache_dir.empty()
+            ? nullptr
+            : config.openvino_cache_dir.c_str();
+        if (whisper_ctx_init_openvino_encoder(
+                ctx_, nullptr, config.openvino_device.c_str(), cache_dir) == 0) {
+            std::cout << "Whisper OpenVINO encoder initialized on device: "
+                      << config.openvino_device << std::endl;
+        } else {
+            std::cerr << "Warning: failed to initialize OpenVINO encoder on device '"
+                      << config.openvino_device
+                      << "'; falling back to CPU encoder" << std::endl;
+        }
     }
 
     return true;
