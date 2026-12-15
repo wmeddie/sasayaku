@@ -80,7 +80,7 @@ export function createDaemonPage(window, store = new DaemonConfigStore()) {
         subtitle: 'For example: Japanese, English or Brazilian Portuguese. Translation uses your configured AI model.'});
     translation.add(targetHint);
 
-    const api = group('AI model', 'Use Ollama or an OpenAI-compatible service for translation and mode processing.');
+    const api = group('AI model', 'Use llama.cpp (llama-server) or any OpenAI-compatible service for translation and mode processing.');
     entry(api, 'base_url', 'API base URL');
     entry(api, 'api_key', 'API key', true);
     entry(api, 'model', 'Model');

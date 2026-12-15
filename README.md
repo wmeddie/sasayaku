@@ -1,6 +1,6 @@
 # Sasayaku (囁く)
 
-A local-first voice dictation and **Guide (Yudo)** desktop assistant. Runs entirely on your own hardware — speech recognition via [whisper.cpp](https://github.com/ggerganov/whisper.cpp), AI formatting and vision via Ollama or any OpenAI-compatible server, and optional local voice replies via [OmniVoice](https://github.com/k2-fsa/OmniVoice). No cloud services required. *"Sasayaku"* means *"to whisper"* in Japanese, and *"Yudo"* (誘導) means *"guide"*.
+A local-first voice dictation and **Guide (Yudo)** desktop assistant. Runs entirely on your own hardware — speech recognition via [whisper.cpp](https://github.com/ggerganov/whisper.cpp), AI formatting and vision via [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`) or any OpenAI-compatible server, and optional local voice replies via [OmniVoice](https://github.com/k2-fsa/OmniVoice). No cloud services required. *"Sasayaku"* means *"to whisper"* in Japanese, and *"Yudo"* (誘導) means *"guide"*.
 
 ## Platform Status
 
@@ -27,7 +27,7 @@ A local-first voice dictation and **Guide (Yudo)** desktop assistant. Runs entir
 - **Temporary screen annotations** — highlights UI elements with auto-fading boxes, circles, arrows, callouts, and freehand paths to *show* you where things are without taking over
 - **Direct desktop automation** — launches apps, opens files/URLs, runs web searches, adjusts audio volume, clicks, scrolls, types, and presses keyboard shortcuts via GNOME Shell's native Wayland compositor APIs
 - **Built-in safety & instant takeover** — move your mouse anytime to immediately pause/take back control, double-tap `Escape` (or press `Ctrl+Alt+Esc`) as a kill switch, and approve or deny terminal commands and destructive shortcuts inline
-- **Works with any OpenAI-compatible Vision model** — Ollama (`qwen2.5vl:7b`, `qwen3-vl`, etc.), `llama.cpp` (`llama-server`), vLLM, LM Studio, or OpenAI API
+- **Works with llama.cpp and any OpenAI-compatible Vision model** — `llama.cpp` (`llama-server`), vLLM, LM Studio, or OpenAI API
 - **Optional local spoken feedback** — bundled interruptible [OmniVoice](https://github.com/k2-fsa/OmniVoice) HTTP TTS server ([`scripts/omnivoice_server.py`](scripts/omnivoice_server.py)) that cuts off the instant you speak
 
 ## Quick Start (Linux — Recommended)
@@ -44,7 +44,7 @@ The setup script walks you through everything interactively:
 1. Checks (and optionally installs) required build packages (`apt`, `dnf`, or `pacman`)
 2. Builds `whisper.cpp` (Vulkan GPU, CUDA, or CPU), installs `sasayaku-daemon` + `sasayaku-cli` to `~/.local/bin`, and installs the GNOME Shell extension
 3. Downloads a Whisper `.bin` speech recognition model to `~/.local/share/sasayaku/models/`
-4. Configures your Vision & AI provider (Ollama, `llama-server`, vLLM/LM Studio, or OpenAI) and auto-detects running models
+4. Configures your Vision & AI provider (`llama.cpp` `llama-server`, vLLM/LM Studio, or OpenAI) and auto-detects running models
 5. Lets you pick your PipeWire microphone
 6. Optionally installs local **OmniVoice TTS** + a user `systemd` service for spoken replies
 7. Safely writes `~/.config/sasayaku/config.json` (preserving any custom modes or vocabulary)
@@ -78,16 +78,16 @@ Once the extension is enabled (the daemon auto-starts automatically over D-Bus):
   - Press **Escape twice** (or **Ctrl+Alt+Esc**) to stop immediately
   - Terminal input and destructive shortcuts (e.g. `Alt+F4`, `Ctrl+Q`, `sudo`, `rm`) prompt for inline **Allow / Deny** confirmation (you can also say *"yes"* or *"no"* aloud)
 
-### Recommended Local Vision Models
+### Running a Local Vision Model with llama.cpp
 
-Any OpenAI-compatible vision model with tool-calling works. For example, with [Ollama](https://ollama.com):
+Any OpenAI-compatible vision model with tool-calling works. The recommended local backend is [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`), which serves an OpenAI-compatible API on `http://localhost:8080/v1` and can pull multimodal GGUF models + vision projectors (`mmproj`) straight from Hugging Face:
 
 ```bash
-ollama pull qwen2.5vl:7b      # Vision model for Guide (Yudo)
-ollama pull qwen3:0.6b        # Ultra-fast text model for dictation modes (optional)
+# Example: serve a local vision model with tool calling on http://localhost:8080/v1
+llama-server -hf ggml-org/Qwen2.5-VL-7B-Instruct-GGUF --port 8080 --jinja
 ```
 
-You can also point **Vision API base URL** at `llama-server` (`http://localhost:8080/v1`), vLLM, LM Studio, or any OpenAI-compatible multimodal endpoint.
+You can also point **Vision API base URL** at any other multimodal GGUF model served by `llama-server` (including multi-model `--models-preset` configs), vLLM, LM Studio, or any OpenAI-compatible endpoint.
 
 ### Optional Local Spoken Voice (OmniVoice TTS)
 
@@ -229,9 +229,9 @@ Example `~/.config/sasayaku/config.json`:
 ```json
 {
   "api": {
-    "base_url": "http://localhost:11434/v1/",
-    "api_key": "ollama",
-    "model": "qwen3:0.6b",
+    "base_url": "http://localhost:8080/v1",
+    "api_key": "local",
+    "model": "local",
     "temperature": 0.7,
     "max_tokens": 2048,
     "timeout_seconds": 30
@@ -251,9 +251,9 @@ Example `~/.config/sasayaku/config.json`:
     "target_language": "Japanese"
   },
   "computer_use": {
-    "base_url": "http://localhost:11434/v1",
-    "api_key": "ollama",
-    "model": "qwen2.5vl:7b",
+    "base_url": "http://localhost:8080/v1",
+    "api_key": "local",
+    "model": "local",
     "temperature": 0.4,
     "max_tokens": 1024,
     "timeout_seconds": 90,
@@ -300,5 +300,5 @@ GPL-3.0 — see [LICENSE](LICENSE) for details.
 ## Credits
 
 - [whisper.cpp](https://github.com/ggerganov/whisper.cpp) by Georgi Gerganov
-- [Ollama](https://ollama.com) & [llama.cpp](https://github.com/ggml-org/llama.cpp) for local LLM/VLM inference
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) for local LLM & vision inference
 - [OmniVoice](https://github.com/k2-fsa/OmniVoice) for local neural TTS

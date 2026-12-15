@@ -10,7 +10,7 @@ cd sasayaku
 ./scripts/setup.sh
 ```
 
-`./scripts/setup.sh` installs dependencies (with your permission), builds `whisper.cpp` and Sasayaku, installs the GNOME Shell extension, downloads a Whisper model, configures your Vision/AI provider (Ollama, `llama-server`, vLLM, LM Studio, or OpenAI), picks your microphone, and optionally sets up local **OmniVoice TTS**.
+`./scripts/setup.sh` installs dependencies (with your permission), builds `whisper.cpp` and Sasayaku, installs the GNOME Shell extension, downloads a Whisper model, configures your Vision/AI provider (`llama.cpp` `llama-server`, vLLM, LM Studio, or OpenAI), picks your microphone, and optionally sets up local **OmniVoice TTS**.
 
 You can re-run configuration anytime without rebuilding:
 

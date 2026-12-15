@@ -58,7 +58,7 @@ void SettingsWindow::create_ui() {
 
     // --- AI API Section ---
     GtkWidget* api_label = gtk_label_new(nullptr);
-    gtk_label_set_markup(GTK_LABEL(api_label), "<b>AI API (Ollama / OpenAI-compatible)</b>");
+    gtk_label_set_markup(GTK_LABEL(api_label), "<b>AI API (llama.cpp / OpenAI-compatible)</b>");
     gtk_widget_set_halign(api_label, GTK_ALIGN_START);
     gtk_box_append(GTK_BOX(vbox), api_label);
 
@@ -67,10 +67,10 @@ void SettingsWindow::create_ui() {
     gtk_box_append(GTK_BOX(vbox), base_url_label);
 
     api_base_url_entry_ = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(api_base_url_entry_), "http://localhost:11434/v1/");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(api_base_url_entry_), "http://localhost:8080/v1");
     gtk_box_append(GTK_BOX(vbox), api_base_url_entry_);
 
-    GtkWidget* base_url_hint = gtk_label_new("Ollama: http://localhost:11434/v1/");
+    GtkWidget* base_url_hint = gtk_label_new("llama.cpp (llama-server): http://localhost:8080/v1");
     gtk_widget_set_halign(base_url_hint, GTK_ALIGN_START);
     gtk_widget_add_css_class(base_url_hint, "dim-label");
     gtk_box_append(GTK_BOX(vbox), base_url_hint);
@@ -80,7 +80,7 @@ void SettingsWindow::create_ui() {
     gtk_box_append(GTK_BOX(vbox), api_key_label);
 
     api_key_entry_ = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(api_key_entry_), "ollama");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(api_key_entry_), "local");
     gtk_entry_set_visibility(GTK_ENTRY(api_key_entry_), FALSE);
     gtk_box_append(GTK_BOX(vbox), api_key_entry_);
 
@@ -89,7 +89,7 @@ void SettingsWindow::create_ui() {
     gtk_box_append(GTK_BOX(vbox), model_label);
 
     api_model_entry_ = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(api_model_entry_), "qwen3:0.6b");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(api_model_entry_), "local");
     gtk_box_append(GTK_BOX(vbox), api_model_entry_);
 
     // --- Separator ---

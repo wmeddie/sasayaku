@@ -27,9 +27,9 @@ struct TranslationConfig {
 };
 
 struct ComputerUseConfig {
-    std::string base_url = "http://localhost:11434/v1";
-    std::string api_key = "ollama";
-    std::string model = "qwen2.5vl:7b";
+    std::string base_url = "http://localhost:8080/v1";
+    std::string api_key = "local";
+    std::string model = "local";
     float temperature = 0.4f;
     int max_tokens = 1024;
     int timeout_seconds = 90;

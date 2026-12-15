@@ -12,7 +12,7 @@ export const BUILTIN_MODES = [
 
 export function defaultConfig() {
     return {
-        api: {base_url: 'http://localhost:11434/v1/', api_key: 'ollama', model: 'qwen3:0.6b',
+        api: {base_url: 'http://localhost:8080/v1', api_key: 'local', model: 'local',
             temperature: 0.7, max_tokens: 2048, timeout_seconds: 30},
         whisper: {model_path: GLib.build_filenamev([GLib.get_user_data_dir(),
             'sasayaku', 'models', 'ggml-large-v3-turbo.bin']),
@@ -20,9 +20,9 @@ export function defaultConfig() {
         audio: {device_name: ''},
         translation: {enabled: false, target_language: ''},
         computer_use: {
-            base_url: 'http://localhost:11434/v1',
-            api_key: 'ollama',
-            model: 'qwen2.5vl:7b',
+            base_url: 'http://localhost:8080/v1',
+            api_key: 'local',
+            model: 'local',
             temperature: 0.4,
             max_tokens: 1024,
             timeout_seconds: 90,

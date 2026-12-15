@@ -413,48 +413,43 @@ configure_whisper_model() {
 
 configure_ai_backends() {
     section "4. Vision & AI Model (Guide / Yudo + Dictation Modes)"
-    echo "Guide (Yudo) works with any OpenAI-compatible Vision model (Ollama, llama.cpp, vLLM, LM Studio, or OpenAI)."
+    echo "Guide (Yudo) works with llama.cpp (llama-server) or any OpenAI-compatible Vision model."
 
     if [[ -z "$VLM_BASE_URL" && "$NON_INTERACTIVE" -eq 0 ]]; then
         echo
         echo "Choose your Vision model provider for Guide (Yudo):"
-        echo "  1) Ollama (Local — recommended)     ${DIM}http://localhost:11434/v1${RESET}"
-        echo "  2) llama.cpp / llama-server (Local) ${DIM}http://localhost:8080/v1${RESET}"
-        echo "  3) Local OpenAI-compatible server   ${DIM}(vLLM, LM Studio, custom port)${RESET}"
-        echo "  4) OpenAI / Cloud API               ${DIM}https://api.openai.com/v1${RESET}"
+        echo "  1) llama.cpp / llama-server (Local — recommended) ${DIM}http://localhost:8080/v1${RESET}"
+        echo "  2) Local OpenAI-compatible server                 ${DIM}(vLLM, LM Studio, custom port)${RESET}"
+        echo "  3) OpenAI / Cloud API                             ${DIM}https://api.openai.com/v1${RESET}"
         local choice
         choice="$(ask "Select provider" "1")"
         case "$choice" in
             1)
-                VLM_BASE_URL="http://localhost:11434/v1"
-                VLM_KEY="ollama"
-                ;;
-            2)
                 VLM_BASE_URL="$(ask "llama-server base URL" "http://localhost:8080/v1")"
                 VLM_KEY="$(ask "API key (leave 'local' if none)" "local")"
                 ;;
-            3)
+            2)
                 VLM_BASE_URL="$(ask "Server base URL (ending in /v1)" "http://localhost:8000/v1")"
                 VLM_KEY="$(ask "API key (leave 'local' if none)" "local")"
                 ;;
-            4)
+            3)
                 VLM_BASE_URL="$(ask "API base URL" "https://api.openai.com/v1")"
                 VLM_KEY="$(ask "API key" "")"
                 ;;
             *)
-                VLM_BASE_URL="http://localhost:11434/v1"
-                VLM_KEY="ollama"
+                VLM_BASE_URL="http://localhost:8080/v1"
+                VLM_KEY="local"
                 ;;
         esac
     fi
 
-    VLM_BASE_URL="${VLM_BASE_URL:-http://localhost:11434/v1}"
-    VLM_KEY="${VLM_KEY:-ollama}"
+    VLM_BASE_URL="${VLM_BASE_URL:-http://localhost:8080/v1}"
+    VLM_KEY="${VLM_KEY:-local}"
 
     # Probe running server for available models
     local detected_models=""
     detected_models="$(probe_openai_models "$VLM_BASE_URL" "$VLM_KEY")"
-    local suggested_vlm="qwen2.5vl:7b"
+    local suggested_vlm="local"
     if [[ "$VLM_BASE_URL" == *"api.openai.com"* ]]; then
         suggested_vlm="gpt-4o-mini"
     elif [[ -n "$detected_models" ]]; then
@@ -464,20 +459,12 @@ configure_ai_backends() {
         done <<< "$detected_models"
         suggested_vlm="$(printf "%s\n" "$detected_models" | head -n 1)"
     else
-        warn "Could not reach $VLM_BASE_URL right now (you can start your model server afterwards)."
+        warn "Could not reach $VLM_BASE_URL right now."
+        echo "  ${DIM}Example llama.cpp launch:${RESET} llama-server -hf ggml-org/Qwen2.5-VL-7B-Instruct-GGUF --port 8080 --jinja"
     fi
 
     if [[ -z "$VLM_MODEL" ]]; then
         VLM_MODEL="$(ask "Vision model name for Guide (Yudo)" "$suggested_vlm")"
-    fi
-
-    # Offer to pull Ollama model automatically if Ollama is installed & model isn't pulled
-    if [[ "$NON_INTERACTIVE" -eq 0 && "$VLM_BASE_URL" == *"11434"* ]] && command -v ollama >/dev/null 2>&1; then
-        if ! printf "%s\n" "$detected_models" | grep -Fxq "$VLM_MODEL"; then
-            if ask_yes_no "Pull '$VLM_MODEL' with Ollama now?" "n"; then
-                ollama pull "$VLM_MODEL" || warn "ollama pull failed — you can run 'ollama pull $VLM_MODEL' later."
-            fi
-        fi
     fi
 
     # Dictation modes LLM (Email, Note, Code, Translation)
@@ -489,9 +476,9 @@ configure_ai_backends() {
                 API_MODEL="$(ask "Text model for dictation modes" "$VLM_MODEL")"
             fi
         else
-            API_BASE_URL="$(ask "Dictation API base URL" "http://localhost:11434/v1/")"
-            API_KEY="$(ask "Dictation API key" "ollama")"
-            API_MODEL="$(ask "Dictation text model" "qwen3:0.6b")"
+            API_BASE_URL="$(ask "Dictation API base URL" "http://localhost:8080/v1")"
+            API_KEY="$(ask "Dictation API key" "local")"
+            API_MODEL="$(ask "Dictation text model" "local")"
         fi
     fi
     API_KEY="${API_KEY:-$VLM_KEY}"
