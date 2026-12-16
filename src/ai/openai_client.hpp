@@ -73,6 +73,8 @@ struct ChatOptions {
     std::string tools_json;  // Raw JSON array of OpenAI tool definitions
     std::string tool_choice = "auto";
     std::optional<bool> enable_thinking;  // Sets chat_template_kwargs.enable_thinking
+    std::optional<int> max_tokens_override;
+    std::optional<float> temperature_override;
     const std::atomic<bool>* cancel_flag = nullptr;
 };
 

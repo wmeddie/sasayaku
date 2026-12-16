@@ -34,16 +34,19 @@ struct ComputerUseConfig {
     int max_tokens = 1024;
     int timeout_seconds = 90;
     bool enable_thinking = false;
+    bool system1_enabled = true;      // Fast text-first decision & compact vision reflex
+    bool system2_thinking = true;     // Enable thinking when System 1 escalates to deep mode
+    int fast_image_max_dim = 896;     // Compact screenshot max dim for System 1 fast vision
     int max_steps = 25;
     int step_delay_ms = 350;
     int image_max_dim = 1280;
     int jpeg_quality = 80;
     int action_preview_ms = 200;
-    int max_image_history = 2;
+    int max_image_history = 1;        // 1 keeps llama.cpp prefix KV cache hot (no mid-history mutation)
     bool confirm_risky = true;
     bool vad_barge_in = true;
     float vad_threshold = 0.014f;
-    int vad_silence_ms = 900;
+    int vad_silence_ms = 600;
     TtsConfig tts;
 };
 

@@ -25,7 +25,7 @@ A local-first voice dictation and **Guide (Yudo)** desktop assistant. Runs entir
 ### Guide (Yudo) — Live Voice & Vision Desktop Assistant *(Linux GNOME)*
 - **Hands-free live listening** — starts listening immediately with adaptive voice activity detection (VAD); speak naturally to give instructions or interrupt/steer mid-task
 - **Temporary screen annotations** — highlights UI elements with auto-fading boxes, circles, arrows, callouts, and freehand paths to *show* you where things are without taking over
-- **Direct desktop automation** — launches apps, opens files/URLs, runs web searches, adjusts audio volume, clicks, scrolls, types, and presses keyboard shortcuts via GNOME Shell's native Wayland compositor APIs
+- **Fast System 1 / System 2 loop** — handles direct actions, shortcuts, URLs, and typing immediately without image prefill (~0.4–0.5s), uses compact fast vision + atomic action batching for clicks/highlights, and automatically escalates to full-resolution thinking mode only for complex tasks
 - **Built-in safety & instant takeover** — move your mouse anytime to immediately pause/take back control, double-tap `Escape` (or press `Ctrl+Alt+Esc`) as a kill switch, and approve or deny terminal commands and destructive shortcuts inline
 - **Works with llama.cpp and any OpenAI-compatible Vision model** — `llama.cpp` (`llama-server`), vLLM, LM Studio, or OpenAI API
 - **Optional local spoken feedback** — bundled interruptible [OmniVoice](https://github.com/k2-fsa/OmniVoice) HTTP TTS server ([`scripts/omnivoice_server.py`](scripts/omnivoice_server.py)) that cuts off the instant you speak
@@ -258,12 +258,16 @@ Example `~/.config/sasayaku/config.json`:
     "max_tokens": 1024,
     "timeout_seconds": 90,
     "enable_thinking": false,
+    "system1_enabled": true,
+    "system2_thinking": true,
+    "fast_image_max_dim": 896,
     "max_steps": 25,
     "image_max_dim": 1280,
+    "max_image_history": 1,
     "confirm_risky": true,
     "vad_barge_in": true,
     "vad_threshold": 0.014,
-    "vad_silence_ms": 900,
+    "vad_silence_ms": 600,
     "tts": {
       "enabled": false,
       "url": "http://localhost:8091",

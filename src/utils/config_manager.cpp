@@ -251,6 +251,9 @@ bool ConfigManager::load_json(const std::string& path) {
             if (cu.contains("max_tokens")) config_.computer_use.max_tokens = cu["max_tokens"];
             if (cu.contains("timeout_seconds")) config_.computer_use.timeout_seconds = cu["timeout_seconds"];
             if (cu.contains("enable_thinking")) config_.computer_use.enable_thinking = cu["enable_thinking"];
+            if (cu.contains("system1_enabled")) config_.computer_use.system1_enabled = cu["system1_enabled"];
+            if (cu.contains("system2_thinking")) config_.computer_use.system2_thinking = cu["system2_thinking"];
+            if (cu.contains("fast_image_max_dim")) config_.computer_use.fast_image_max_dim = cu["fast_image_max_dim"];
             if (cu.contains("max_steps")) config_.computer_use.max_steps = cu["max_steps"];
             if (cu.contains("step_delay_ms")) config_.computer_use.step_delay_ms = cu["step_delay_ms"];
             if (cu.contains("image_max_dim")) config_.computer_use.image_max_dim = cu["image_max_dim"];
@@ -322,6 +325,7 @@ bool ConfigManager::load_json(const std::string& path) {
             config_.whisper.n_threads < 1 || config_.whisper.gpu_device < 0 ||
             config_.api.max_tokens < 1 || config_.api.timeout_seconds < 1 ||
             config_.computer_use.max_steps < 1 || config_.computer_use.image_max_dim < 320 ||
+            config_.computer_use.fast_image_max_dim < 320 ||
             config_.computer_use.timeout_seconds < 1 ||
             !config_.modes.count(config_.default_mode)) {
             std::cerr << "Invalid configuration settings" << std::endl;
@@ -382,6 +386,9 @@ bool ConfigManager::save_json(const std::string& path) {
         j["computer_use"]["max_tokens"] = config_.computer_use.max_tokens;
         j["computer_use"]["timeout_seconds"] = config_.computer_use.timeout_seconds;
         j["computer_use"]["enable_thinking"] = config_.computer_use.enable_thinking;
+        j["computer_use"]["system1_enabled"] = config_.computer_use.system1_enabled;
+        j["computer_use"]["system2_thinking"] = config_.computer_use.system2_thinking;
+        j["computer_use"]["fast_image_max_dim"] = config_.computer_use.fast_image_max_dim;
         j["computer_use"]["max_steps"] = config_.computer_use.max_steps;
         j["computer_use"]["step_delay_ms"] = config_.computer_use.step_delay_ms;
         j["computer_use"]["image_max_dim"] = config_.computer_use.image_max_dim;

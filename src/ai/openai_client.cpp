@@ -326,8 +326,8 @@ std::string OpenAIClient::build_rich_chat_json(
 ) {
     json j;
     j["model"] = config_.model;
-    j["temperature"] = config_.temperature;
-    j["max_tokens"] = config_.max_tokens;
+    j["temperature"] = options.temperature_override.value_or(config_.temperature);
+    j["max_tokens"] = options.max_tokens_override.value_or(config_.max_tokens);
 
     json messages_array = json::array();
     for (const auto& msg : messages) {

@@ -302,8 +302,29 @@ std::string normalize_key_combo(const json& keys_val) {
 }
 
 json launch_desktop_app(const std::string& app_name, const std::string& url, bool new_window) {
-    const std::string q = to_lower_ascii(trim_whitespace(app_name));
-    const std::string clean_url = trim_whitespace(url);
+    std::string q = to_lower_ascii(trim_whitespace(app_name));
+    std::string clean_url = trim_whitespace(url);
+
+    // If the model passed a URL/domain in app_name (e.g. app_name="twitter.com"),
+    // promote it to clean_url so it opens directly in the default browser.
+    if (clean_url.empty() && !q.empty() && q.find(' ') == std::string::npos) {
+        const bool has_scheme = (q.rfind("http://", 0) == 0 || q.rfind("https://", 0) == 0);
+        const bool looks_like_domain = (q.rfind("www.", 0) == 0) ||
+            (q.find('.') != std::string::npos &&
+             (q.size() >= 4 && (q.rfind(".com") == q.size() - 4 || q.rfind(".org") == q.size() - 4 ||
+                                q.rfind(".net") == q.size() - 4 || q.rfind(".dev") == q.size() - 4 ||
+                                q.rfind(".edu") == q.size() - 4 || q.rfind(".gov") == q.size() - 4)) ||
+             (q.size() >= 3 && (q.rfind(".io") == q.size() - 3 || q.rfind(".ai") == q.size() - 3 ||
+                                q.rfind(".jp") == q.size() - 3 || q.rfind(".co") == q.size() - 3)));
+        if (has_scheme) {
+            clean_url = trim_whitespace(app_name);
+            q.clear();
+        } else if (looks_like_domain) {
+            clean_url = "https://" + trim_whitespace(app_name);
+            q.clear();
+        }
+    }
+
     const std::string lower_url = to_lower_ascii(clean_url);
 
     // Internal browser schemes cannot be opened via external XDG / CLI launchers
@@ -926,7 +947,7 @@ bool ComputerUseAgent::ping_shell_bridge() {
     return alive == TRUE;
 }
 
-ScreenFrameMeta ComputerUseAgent::capture_screen() {
+ScreenFrameMeta ComputerUseAgent::get_desktop_context() {
     ScreenFrameMeta meta;
     if (!dbus_conn_) {
         meta.error = "D-Bus not connected";
@@ -935,8 +956,60 @@ ScreenFrameMeta ComputerUseAgent::capture_screen() {
     GError* err = nullptr;
     GVariant* res = g_dbus_connection_call_sync(
         dbus_conn_, BRIDGE_BUS_NAME, BRIDGE_OBJECT_PATH, BRIDGE_INTERFACE,
+        "GetDesktopContext",
+        nullptr,
+        G_VARIANT_TYPE("(s)"),
+        G_DBUS_CALL_FLAGS_NONE, 2000, nullptr, &err);
+    if (err) {
+        // Graceful fallback when running against an older ShellBridge session (pre-relogin)
+        g_error_free(err);
+        if (last_frame_meta_.monitor_w > 0) {
+            meta = last_frame_meta_;
+            meta.path.clear();
+            meta.width = 0;
+            meta.height = 0;
+            meta.ok = true;
+        } else {
+            meta.ok = true;
+        }
+        return meta;
+    }
+    const gchar* json_str = nullptr;
+    g_variant_get(res, "(&s)", &json_str);
+    std::string payload = json_str ? json_str : "";
+    g_variant_unref(res);
+
+    try {
+        json j = json::parse(payload);
+        meta.ok = j.value("ok", true);
+        meta.monitor_index = j.value("monitor_index", 0);
+        meta.monitor_x = j.value("monitor_x", 0);
+        meta.monitor_y = j.value("monitor_y", 0);
+        meta.monitor_w = j.value("monitor_w", 0);
+        meta.monitor_h = j.value("monitor_h", 0);
+        meta.cursor_x = j.value("cursor_x", 0);
+        meta.cursor_y = j.value("cursor_y", 0);
+        meta.active_window_title = j.value("active_window_title", "");
+        meta.active_window_class = j.value("active_window_class", "");
+    } catch (const json::exception& e) {
+        meta.ok = false;
+        meta.error = std::string("Invalid GetDesktopContext JSON: ") + e.what();
+    }
+    return meta;
+}
+
+ScreenFrameMeta ComputerUseAgent::capture_screen(int max_dim_override) {
+    ScreenFrameMeta meta;
+    if (!dbus_conn_) {
+        meta.error = "D-Bus not connected";
+        return meta;
+    }
+    const int target_dim = max_dim_override > 0 ? max_dim_override : config_.computer_use.image_max_dim;
+    GError* err = nullptr;
+    GVariant* res = g_dbus_connection_call_sync(
+        dbus_conn_, BRIDGE_BUS_NAME, BRIDGE_OBJECT_PATH, BRIDGE_INTERFACE,
         "CaptureScreen",
-        g_variant_new("(ii)", config_.computer_use.image_max_dim, config_.computer_use.jpeg_quality),
+        g_variant_new("(ii)", target_dim, config_.computer_use.jpeg_quality),
         G_VARIANT_TYPE("(s)"),
         G_DBUS_CALL_FLAGS_NONE, 10000, nullptr, &err);
     if (err) {
@@ -1324,30 +1397,53 @@ void ComputerUseAgent::process_vad_utterance(AudioBuffer audio) {
 std::string ComputerUseAgent::build_system_prompt() {
     return
         "You are Sasayaku Yudo (Guide), a 100% local voice-driven desktop guide and assistant running on Linux (GNOME Wayland).\n"
-        "On each turn you receive a screenshot of the user's active monitor along with its exact pixel dimensions (width x height) and the currently focused window.\n\n"
+        "You operate in a fast System-1 / System-2 loop:\n"
+        "- On `[SYSTEM1 FAST_DECISION]` turns, NO screenshot is attached yet (only the focused window and cursor) so you can respond in milliseconds.\n"
+        "- On `[SYSTEM1 FAST_VISION]` turns, a compact screenshot is attached for fast clicks, typing, or quick highlights.\n"
+        "- On `[SYSTEM2 DEEP_VISION]` turns, a full-resolution screenshot is attached for complex, detailed, or teaching tasks.\n\n"
         "RULES:\n"
-        "1. PREFER DIRECT TOOLS FIRST:\n"
-        "   - To open apps or websites: use `launch_app` (e.g. `launch_app(app_name='chrome', new_window=true)`, `launch_app(app_name='settings')`, `launch_app(url='https://...')`).\n"
-        "   - To search the web: use `web_search(query='...')` directly.\n"
-        "   - To open a local folder or file: use `open_path(path='~/Downloads')`.\n"
-        "   - To adjust audio volume or mute: use `system_control`.\n"
-        "   - To run a shell command or inspect files/processes: use `run_shell_command(command='...')` (never type shell commands into an existing terminal window unless the user specifically asks you to type into that window, because it may be running an editor or chat CLI!).\n"
-        "2. KEYBOARD SHORTCUTS (prefer `press_key` over hunting small icons when faster):\n"
-        "   - GNOME / Windows: `Super_L` (Activities overview), `alt+Tab` (switch apps), `alt+grave` (switch windows of same app), `Super_L+Up` (maximize), `Super_L+Left` / `Super_L+Right` (snap half-screen), `Super_L+Page_Up` / `Super_L+Page_Down` (switch workspace), `Escape` (close menu/dialog).\n"
-        "   - Browsers (Chrome/Firefox): `ctrl+n` (new window), `ctrl+t` (new tab), `ctrl+Shift+t` (reopen closed tab), `ctrl+h` (history), `ctrl+j` (downloads), `ctrl+l` (focus address bar), `ctrl+f` (find in page), `ctrl+r` (reload), `ctrl+Tab` / `ctrl+Shift+Tab` (next/prev tab), `alt+Left` / `alt+Right` (back/forward), `ctrl+plus` / `ctrl+minus` / `ctrl+0` (zoom).\n"
-        "   - Editing: `ctrl+a` (select all), `ctrl+c` / `ctrl+x` / `ctrl+v` (copy/cut/paste), `ctrl+z` / `ctrl+Shift+z` (undo/redo), `ctrl+s` (save), `ctrl+Shift+c` / `ctrl+Shift+v` (copy/paste in terminals).\n"
-        "3. COORDINATES: All (x, y) coordinates MUST be exact integer pixel coordinates within the provided screenshot image (0 <= x < width, 0 <= y < height), pointing at the center of the target UI element.\n"
-        "4. TEMPORARY SCREEN ANNOTATIONS & VISUAL GUIDANCE:\n"
-        "   - Use `annotate` freely to draw **temporary** on-screen highlights (`box`, `circle`, `arrow`, `callout`, or freehand `path`) that smoothly fade out automatically after `duration_ms` (default 6000 ms; set `0` only if the user wants it pinned).\n"
-        "   - When the user asks to be SHOWN something (\"where is...\", \"show me...\", \"point out...\", \"highlight...\", \"teach me...\"), draw clean temporary annotations with `annotate`, explain briefly with `done(summary)` (so you speak while the highlights glow and fade), and do NOT click unless asked.\n"
-        "   - You can also use brief temporary annotations (`duration_ms: 3500`) alongside actions to point out what you're looking at on screen.\n"
-        "5. VOICE FEEDBACK: Keep spoken responses (`speak`, `done`, `ask_user`) brief, natural, and conversational (1-2 sentences).\n"
-        "6. SAFETY: Never enter passwords or run destructive commands without explicit confirmation. If unsure, call `ask_user`.\n"
-        "7. COMPLETION: As soon as the user's goal is achieved, call `done(summary)` immediately. Do not take unnecessary extra actions.";
+        "1. FAST SYSTEM-1 DECISIONS (on `[SYSTEM1 FAST_DECISION]` turns with no screenshot):\n"
+        "   - ACT IMMEDIATELY without requesting a screenshot whenever pixel coordinates are NOT needed: launching apps/URLs (`launch_app`), web searches (`web_search`), opening files/folders (`open_path`), volume/mute (`system_control`), keyboard shortcuts (`press_key`), typing into an already-focused input (`type_text`), scrolling (`scroll`), or answering pure non-visual questions via `done(summary='...')`.\n"
+        "   - Call `inspect_screen(mode='fast')` when you need to see the screen to click a UI element, locate a text box, or draw a quick highlight.\n"
+        "   - Call `inspect_screen(mode='deep')` whenever the user asks a complex, ambiguous, troubleshooting, or app/UI how-to question (e.g. 'how do I...', 'help me understand...', 'explain...', 'where is...'). NEVER answer app/UI how-to questions from memory without looking — call `inspect_screen(mode='deep')` first so you can inspect the actual window and annotate it.\n"
+        "   - NEVER guess pixel coordinates for `left_click`, `double_click`, `right_click`, `left_click_drag`, or `annotate` before calling `inspect_screen`.\n"
+        "2. BATCH ATOMIC ACTIONS IN ONE TURN:\n"
+        "   - Whenever 1-3 actions already complete the user's request, emit them TOGETHER with `done(summary='...')` in the SAME turn so no extra screenshot turn is wasted (e.g. `launch_app(app_name='chrome')` + `done('Opened Chrome.')`; or in a focused browser: `press_key('ctrl+l')` + `type_text('https://x.com', press_enter=true)` + `done('Opening X.')`; or after seeing a text box: `left_click(x, y)` + `type_text('...', press_enter=false)` + `done('Typed your message.')`).\n"
+        "   - Always set `press_enter=true` inside `type_text` when submitting a URL, search box, or single-line prompt.\n"
+        "3. PREFER DIRECT TOOLS FIRST:\n"
+        "   - Open apps/URLs: `launch_app(app_name='chrome', new_window=true)`, `launch_app(app_name='settings')`, `launch_app(url='https://...')`.\n"
+        "   - Web search: `web_search(query='...')`.\n"
+        "   - Local files/folders: `open_path(path='~/Downloads')`.\n"
+        "   - Audio volume/mute: `system_control`.\n"
+        "   - Shell commands: `run_shell_command(command='...')` (never type shell commands into an existing terminal window unless explicitly asked).\n"
+        "4. KEYBOARD SHORTCUTS (prefer `press_key` over hunting small icons):\n"
+        "   - GNOME / Windows: `Super_L` (Activities), `alt+Tab` (switch apps), `alt+grave` (switch app windows), `Super_L+Up` (maximize), `Super_L+Left` / `Super_L+Right` (snap half-screen), `Super_L+Page_Up` / `Super_L+Page_Down` (workspace), `Escape` (close menu/dialog).\n"
+        "   - Browsers (Chrome/Firefox): `ctrl+n` (new window), `ctrl+t` (new tab), `ctrl+Shift+t` (reopen tab), `ctrl+h` (history), `ctrl+j` (downloads), `ctrl+l` (address bar), `ctrl+f` (find), `ctrl+r` (reload), `ctrl+Tab` / `ctrl+Shift+Tab` (next/prev tab), `alt+Left` / `alt+Right` (back/forward), `ctrl+plus` / `ctrl+minus` / `ctrl+0` (zoom).\n"
+        "   - Editing: `ctrl+a` (select all), `ctrl+c` / `ctrl+x` / `ctrl+v` (copy/cut/paste), `ctrl+z` / `ctrl+Shift+z` (undo/redo), `ctrl+s` (save), `ctrl+Shift+c` / `ctrl+Shift+v` (terminal copy/paste).\n"
+        "5. COORDINATES: All (x, y) coordinates MUST be exact integer pixel coordinates within the provided screenshot image (0 <= x < width, 0 <= y < height), pointing at the center of the target UI element.\n"
+        "6. TEMPORARY SCREEN ANNOTATIONS & VISUAL GUIDANCE:\n"
+        "   - Use `annotate` freely to draw **temporary** on-screen highlights (`box`, `circle`, `arrow`, `callout`, or freehand `path`) that fade out automatically after `duration_ms` (default 6000 ms; `0` = pinned).\n"
+        "   - When asked to SHOW something ('where is...', 'show me...', 'highlight...', 'teach me...'), draw clean temporary annotations with `annotate`, explain briefly with `done(summary)`, and do NOT click unless asked.\n"
+        "7. VOICE FEEDBACK & SAFETY: Keep spoken responses (`speak`, `done`, `ask_user`) brief and conversational (1-2 sentences). Never enter passwords or run destructive commands without confirmation. Call `done(summary)` as soon as the user's goal is achieved.";
 }
 
 std::string ComputerUseAgent::build_tools_json() {
     static const json tools = json::array({
+        {
+            {"type", "function"},
+            {"function", {
+                {"name", "inspect_screen"},
+                {"description", "Capture the screen when you need visual coordinates or want to escalate to full-resolution deep reasoning. Use mode='fast' for quick visual clicks/highlights, or mode='deep' for complex multi-step troubleshooting, small text, or teaching."},
+                {"parameters", {
+                    {"type", "object"},
+                    {"properties", {
+                        {"mode", {{"type", "string"}, {"enum", json::array({"fast", "deep"})}, {"description", "'fast' for compact quick vision; 'deep' for full-resolution vision with deeper thinking"}}},
+                        {"reason", {{"type", "string"}, {"description", "Short reason why vision or deeper thinking is needed"}}}
+                    }},
+                    {"required", json::array({"mode"})}
+                }}
+            }}
+        },
         {
             {"type", "function"},
             {"function", {
@@ -1507,7 +1603,7 @@ std::string ComputerUseAgent::build_tools_json() {
             {"type", "function"},
             {"function", {
                 {"name", "scroll"},
-                {"description", "Scroll the mouse wheel at (x, y)."},
+                {"description", "Scroll the mouse wheel (at screenshot pixel coordinates x, y, or at the current cursor position if x/y are omitted)."},
                 {"parameters", {
                     {"type", "object"},
                     {"properties", {
@@ -1516,7 +1612,7 @@ std::string ComputerUseAgent::build_tools_json() {
                         {"direction", {{"type", "string"}, {"enum", json::array({"up", "down", "left", "right"})}}},
                         {"amount", {{"type", "integer"}, {"description", "Number of scroll notches (default 3)"}}}
                     }},
-                    {"required", json::array({"x", "y", "direction"})}
+                    {"required", json::array({"direction"})}
                 }}
             }}
         },
@@ -1816,6 +1912,14 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
         bool task_completed = false;
         std::string task_summary;
 
+        enum class TurnTier { SYSTEM1_TEXT, SYSTEM1_VISION, SYSTEM2_DEEP };
+        const bool s1_enabled = config_.computer_use.system1_enabled;
+        TurnTier tier = s1_enabled
+            ? TurnTier::SYSTEM1_TEXT
+            : (config_.computer_use.enable_thinking ? TurnTier::SYSTEM2_DEEP : TurnTier::SYSTEM1_VISION);
+        int route_hops = 0;
+        int fast_vision_streak = 0;
+
         // Keep conversation history compact across multi-turn live sessions (last 24 entries)
         if (history.size() > 28) {
             std::vector<RichMessage> trimmed;
@@ -1855,61 +1959,120 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     pending_steers_.pop_front();
                 }
             }
-
-            // 1. OBSERVE
-            set_state(AgentState::OBSERVING, "Capturing screen…", true);
-            ScreenFrameMeta frame = capture_screen();
-            if (!frame.ok) {
-                final_summary = "Screen capture failed: " + frame.error;
-                std::cerr << "[computer_use] " << final_summary << std::endl;
-                finish_session(false, final_summary, "error");
-                return;
+            if (!extra_steer.empty() && s1_enabled) {
+                // Fresh voice steer can often be handled immediately in System 1 text reflex!
+                tier = TurnTier::SYSTEM1_TEXT;
+                route_hops = 0;
+                fast_vision_streak = 0;
             }
 
-            std::string b64_err;
-            std::string jpeg_b64 = base64_encode_file(frame.path, &b64_err);
-            if (jpeg_b64.empty()) {
-                final_summary = b64_err;
-                finish_session(false, final_summary, "error");
-                return;
-            }
-
-            std::ostringstream obs_text;
-            if (first_turn) {
-                obs_text << "User goal: " << active_instruction << "\n";
-                first_turn = false;
-            } else if (!extra_steer.empty()) {
-                obs_text << "User live update / steering: " << extra_steer << "\n";
-            }
-            obs_text << "Step " << step << "/" << max_steps
-                     << " | Screenshot: " << frame.width << "x" << frame.height << " px"
-                     << " | Active window: \"" << frame.active_window_title << "\" ("
-                     << frame.active_window_class << ")"
-                     << " | Cursor: ("
-                     << std::round((frame.cursor_x - frame.monitor_x) *
-                                   static_cast<double>(frame.width) / std::max(1, frame.monitor_w))
-                     << ", "
-                     << std::round((frame.cursor_y - frame.monitor_y) *
-                                   static_cast<double>(frame.height) / std::max(1, frame.monitor_h))
-                     << ")";
-
+            // 1. OBSERVE (System 1a skips screenshot completely; System 1b uses compact dim; System 2 uses full dim)
+            ScreenFrameMeta frame;
+            bool has_screenshot = false;
             RichMessage obs_msg;
             obs_msg.role = "user";
-            obs_msg.parts.push_back(ContentPart::make_text(obs_text.str()));
-            obs_msg.parts.push_back(ContentPart::make_image_data_url("image/jpeg", jpeg_b64));
+
+            if (tier == TurnTier::SYSTEM1_TEXT) {
+                frame = get_desktop_context();
+                std::ostringstream obs_text;
+                obs_text << "[SYSTEM1 FAST_DECISION — no screenshot attached]\n";
+                if (first_turn) {
+                    obs_text << "User goal: " << active_instruction << "\n";
+                    first_turn = false;
+                } else if (!extra_steer.empty()) {
+                    obs_text << "User live update / steering: " << extra_steer << "\n";
+                }
+                obs_text << "Step " << step << "/" << max_steps
+                         << " | Active window: \"" << frame.active_window_title << "\" ("
+                         << frame.active_window_class << ")"
+                         << " | Cursor: (" << frame.cursor_x << ", " << frame.cursor_y << ")";
+                obs_msg.content = obs_text.str();
+            } else {
+                const int target_dim = (tier == TurnTier::SYSTEM1_VISION && s1_enabled)
+                    ? config_.computer_use.fast_image_max_dim
+                    : config_.computer_use.image_max_dim;
+                set_state(AgentState::OBSERVING,
+                          tier == TurnTier::SYSTEM2_DEEP ? "Capturing full screen…" : "Looking…",
+                          true);
+                frame = capture_screen(target_dim);
+                if (!frame.ok) {
+                    final_summary = "Screen capture failed: " + frame.error;
+                    std::cerr << "[computer_use] " << final_summary << std::endl;
+                    finish_session(false, final_summary, "error");
+                    return;
+                }
+                last_frame_meta_ = frame;
+                has_screenshot = true;
+
+                std::string b64_err;
+                std::string jpeg_b64 = base64_encode_file(frame.path, &b64_err);
+                if (jpeg_b64.empty()) {
+                    final_summary = b64_err;
+                    finish_session(false, final_summary, "error");
+                    return;
+                }
+
+                std::ostringstream obs_text;
+                obs_text << (tier == TurnTier::SYSTEM2_DEEP ? "[SYSTEM2 DEEP_VISION]\n" : "[SYSTEM1 FAST_VISION]\n");
+                if (first_turn) {
+                    obs_text << "User goal: " << active_instruction << "\n";
+                    first_turn = false;
+                } else if (!extra_steer.empty()) {
+                    obs_text << "User live update / steering: " << extra_steer << "\n";
+                }
+                obs_text << "Step " << step << "/" << max_steps
+                         << " | Screenshot: " << frame.width << "x" << frame.height << " px"
+                         << " | Active window: \"" << frame.active_window_title << "\" ("
+                         << frame.active_window_class << ")"
+                         << " | Cursor: ("
+                         << std::round((frame.cursor_x - frame.monitor_x) *
+                                       static_cast<double>(frame.width) / std::max(1, frame.monitor_w))
+                         << ", "
+                         << std::round((frame.cursor_y - frame.monitor_y) *
+                                       static_cast<double>(frame.height) / std::max(1, frame.monitor_h))
+                         << ")";
+
+                obs_msg.parts.push_back(ContentPart::make_text(obs_text.str()));
+                obs_msg.parts.push_back(ContentPart::make_image_data_url("image/jpeg", jpeg_b64));
+            }
             history.push_back(std::move(obs_msg));
 
             // 2. PLAN (VLM call, cancellable by mouse takeover / VAD barge-in / Esc)
             vlm_cancel_flag_.store(false, std::memory_order_release);
-            set_state(AgentState::PLANNING, "Thinking…", true);
 
             ChatOptions opts;
             opts.tools_json = tools_json;
             opts.tool_choice = "auto";
-            opts.enable_thinking = config_.computer_use.enable_thinking;
             opts.cancel_flag = &vlm_cancel_flag_;
 
+            const char* tier_tag = "S1-vision";
+            if (tier == TurnTier::SYSTEM1_TEXT) {
+                tier_tag = "S1-text";
+                opts.tool_choice = "required";
+                opts.enable_thinking = false;
+                opts.max_tokens_override = std::min(config_.computer_use.max_tokens, 384);
+                opts.temperature_override = std::min(config_.computer_use.temperature, 0.25f);
+                set_state(AgentState::PLANNING, "Deciding…", true);
+            } else if (tier == TurnTier::SYSTEM1_VISION) {
+                tier_tag = "S1-vision";
+                opts.enable_thinking = false;
+                opts.max_tokens_override = std::min(config_.computer_use.max_tokens, 512);
+                opts.temperature_override = std::min(config_.computer_use.temperature, 0.35f);
+                set_state(AgentState::PLANNING, "Thinking…", true);
+            } else {
+                tier_tag = "S2-deep";
+                const bool deep_think = config_.computer_use.system2_thinking || config_.computer_use.enable_thinking;
+                opts.enable_thinking = deep_think;
+                if (deep_think) {
+                    opts.max_tokens_override = std::max(config_.computer_use.max_tokens, 1536);
+                }
+                set_state(AgentState::PLANNING, deep_think ? "Deep thinking…" : "Planning…", true);
+            }
+
+            const auto t_vlm_start = std::chrono::steady_clock::now();
             ChatResponse resp = vlm_client_.chat_complete_rich(build_pruned_messages(history), opts);
+            const auto vlm_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t_vlm_start).count();
 
             if (stop_requested_.load(std::memory_order_relaxed) ||
                 task_abort_requested_.load(std::memory_order_relaxed)) {
@@ -1934,6 +2097,28 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 return;
             }
 
+            std::cout << "[computer_use] Step " << step << " [" << tier_tag
+                      << (has_screenshot ? (" " + std::to_string(frame.width) + "x" + std::to_string(frame.height)) : "")
+                      << "] VLM " << vlm_ms << "ms (" << resp.tool_calls.size() << " tool call"
+                      << (resp.tool_calls.size() == 1 ? "" : "s") << ")" << std::endl;
+
+            // KV-cache prefix optimization: when max_image_history <= 1, strip the consumed
+            // image from the just-processed observation immediately (leaving its exact text
+            // prefix untouched). On subsequent turns, llama.cpp keeps 100% of prior text
+            // turns cached instead of invalidating the middle of the KV cache.
+            if (config_.computer_use.max_image_history <= 1 && !history.empty() && !history.back().parts.empty()) {
+                auto& last_obs = history.back();
+                std::string text_only;
+                for (const auto& p : last_obs.parts) {
+                    if (p.type == ContentPart::Type::TEXT) {
+                        if (!text_only.empty()) text_only += "\n";
+                        text_only += p.text;
+                    }
+                }
+                last_obs.parts.clear();
+                last_obs.content = std::move(text_only);
+            }
+
             // Record assistant reply
             RichMessage assistant_msg;
             assistant_msg.role = "assistant";
@@ -1952,7 +2137,12 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
 
             // 3. ACT on each returned tool call
             bool step_aborted = false;
+            bool skip_step_delay = false;
+            bool any_action_failed = false;
+            bool routed_to_vision = false;
+            TurnTier next_tier = (tier == TurnTier::SYSTEM2_DEEP) ? TurnTier::SYSTEM2_DEEP : TurnTier::SYSTEM1_VISION;
             size_t executed_count = 0;
+
             for (size_t tc_idx = 0; tc_idx < resp.tool_calls.size(); ++tc_idx) {
                 const auto& tc = resp.tool_calls[tc_idx];
                 if (stop_requested_.load(std::memory_order_relaxed) ||
@@ -1970,11 +2160,34 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 try {
                     args = tc.arguments_json.empty() ? json::object() : json::parse(tc.arguments_json);
                 } catch (const json::exception& e) {
+                    any_action_failed = true;
                     RichMessage tr_msg;
                     tr_msg.role = "tool";
                     tr_msg.tool_call_id = tc.id;
                     tr_msg.name = tc.name;
                     tr_msg.content = json({{"ok", false}, {"error", std::string("Invalid JSON args: ") + e.what()}}).dump();
+                    history.push_back(std::move(tr_msg));
+                    continue;
+                }
+
+                // System-1 -> Vision / System-2 routing tool
+                if (tc.name == "inspect_screen") {
+                    const std::string mode = to_lower_ascii(args.value("mode", "fast"));
+                    const std::string reason = args.value("reason", "");
+                    std::cout << "[computer_use] Step " << step << ": inspect_screen(" << mode
+                              << (reason.empty() ? "" : ", " + reason) << ")" << std::endl;
+                    next_tier = (mode == "deep") ? TurnTier::SYSTEM2_DEEP : TurnTier::SYSTEM1_VISION;
+                    routed_to_vision = true;
+                    skip_step_delay = true;
+                    RichMessage tr_msg;
+                    tr_msg.role = "tool";
+                    tr_msg.tool_call_id = tc.id;
+                    tr_msg.name = tc.name;
+                    tr_msg.content = json({
+                        {"ok", true},
+                        {"mode", mode},
+                        {"message", mode == "deep" ? "Capturing full-resolution screen for deep reasoning." : "Capturing compact screen."}
+                    }).dump();
                     history.push_back(std::move(tr_msg));
                     continue;
                 }
@@ -1997,6 +2210,9 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     break;
                 }
 
+                const bool followed_by_done = (tc_idx + 1 < resp.tool_calls.size() &&
+                                               resp.tool_calls[tc_idx + 1].name == "done");
+
                 if (tc.name == "launch_app") {
                     const std::string app_name = args.value("app_name", "");
                     const std::string url = args.value("url", "");
@@ -2010,14 +2226,15 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     }
                     json launch_res = launch_desktop_app(app_name, url, new_window);
                     std::cout << "[computer_use]   -> " << launch_res.dump() << std::endl;
+                    if (!launch_res.value("ok", false)) any_action_failed = true;
                     RichMessage tr_msg;
                     tr_msg.role = "tool";
                     tr_msg.tool_call_id = tc.id;
                     tr_msg.name = tc.name;
                     tr_msg.content = launch_res.dump();
                     history.push_back(std::move(tr_msg));
-                    if (launch_res.value("ok", false)) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+                    if (launch_res.value("ok", false) && !followed_by_done) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(550));
                     }
                     continue;
                 }
@@ -2035,14 +2252,15 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     }
                     json res = launch_desktop_app(browser, search_url, new_window);
                     std::cout << "[computer_use]   -> " << res.dump() << std::endl;
+                    if (!res.value("ok", false)) any_action_failed = true;
                     RichMessage tr_msg;
                     tr_msg.role = "tool";
                     tr_msg.tool_call_id = tc.id;
                     tr_msg.name = tc.name;
                     tr_msg.content = res.dump();
                     history.push_back(std::move(tr_msg));
-                    if (res.value("ok", false)) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+                    if (res.value("ok", false) && !followed_by_done) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(550));
                     }
                     continue;
                 }
@@ -2057,14 +2275,15 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     }
                     json res = open_local_path(path);
                     std::cout << "[computer_use]   -> " << res.dump() << std::endl;
+                    if (!res.value("ok", false)) any_action_failed = true;
                     RichMessage tr_msg;
                     tr_msg.role = "tool";
                     tr_msg.tool_call_id = tc.id;
                     tr_msg.name = tc.name;
                     tr_msg.content = res.dump();
                     history.push_back(std::move(tr_msg));
-                    if (res.value("ok", false)) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                    if (res.value("ok", false) && !followed_by_done) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(450));
                     }
                     continue;
                 }
@@ -2080,6 +2299,7 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     }
                     json res = run_system_control(action, percent);
                     std::cout << "[computer_use]   -> " << res.dump() << std::endl;
+                    if (!res.value("ok", false)) any_action_failed = true;
                     RichMessage tr_msg;
                     tr_msg.role = "tool";
                     tr_msg.tool_call_id = tc.id;
@@ -2120,6 +2340,7 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     }
                     json res = run_shell_command_captured(cmd);
                     std::cout << "[computer_use]   -> exit=" << res.value("exit_code", -1) << std::endl;
+                    if (!res.value("ok", false)) any_action_failed = true;
                     RichMessage tr_msg;
                     tr_msg.role = "tool";
                     tr_msg.tool_call_id = tc.id;
@@ -2166,6 +2387,27 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     }
                     step_aborted = true;
                     break;
+                }
+
+                // Guard against blind pixel actions on a System 1 text-only turn (before a screenshot)
+                if (!has_screenshot &&
+                    (tc.name == "left_click" || tc.name == "double_click" || tc.name == "right_click" ||
+                     tc.name == "mouse_move" || tc.name == "left_click_drag" || tc.name == "annotate")) {
+                    std::cout << "[computer_use] Step " << step << ": deferred blind " << tc.name
+                              << " -> capturing screen first" << std::endl;
+                    next_tier = TurnTier::SYSTEM1_VISION;
+                    routed_to_vision = true;
+                    skip_step_delay = true;
+                    RichMessage tr_msg;
+                    tr_msg.role = "tool";
+                    tr_msg.tool_call_id = tc.id;
+                    tr_msg.name = tc.name;
+                    tr_msg.content = json({
+                        {"ok", false},
+                        {"error", "No screenshot has been captured yet. A screenshot is being captured next so you can use exact pixel coordinates."}
+                    }).dump();
+                    history.push_back(std::move(tr_msg));
+                    continue;
                 }
 
                 // Risk check before executing desktop actions
@@ -2217,8 +2459,17 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     shell_act["to_y"] = map_y(args.value("to_y", 0.0), frame);
                     summary = "Drag " + args.value("reason", "");
                 } else if (tc.name == "scroll") {
-                    shell_act["x"] = map_x(args.value("x", frame.width / 2.0), frame);
-                    shell_act["y"] = map_y(args.value("y", frame.height / 2.0), frame);
+                    if (has_screenshot) {
+                        shell_act["x"] = map_x(args.value("x", frame.width / 2.0), frame);
+                        shell_act["y"] = map_y(args.value("y", frame.height / 2.0), frame);
+                    } else {
+                        double sx = frame.cursor_x > 2 ? frame.cursor_x
+                            : (frame.monitor_w > 0 ? frame.monitor_x + frame.monitor_w / 2.0 : 640.0);
+                        double sy = frame.cursor_y > 2 ? frame.cursor_y
+                            : (frame.monitor_h > 0 ? frame.monitor_y + frame.monitor_h / 2.0 : 360.0);
+                        shell_act["x"] = sx;
+                        shell_act["y"] = sy;
+                    }
                     shell_act["direction"] = args.value("direction", "down");
                     shell_act["amount"] = args.value("amount", 3);
                     summary = "Scroll " + args.value("direction", "down");
@@ -2298,11 +2549,23 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
 
                 try {
                     json rj = json::parse(result_json);
+                    if (!rj.value("ok", true)) any_action_failed = true;
                     if (rj.value("aborted", false)) {
                         step_aborted = true;
                         break;
                     }
                 } catch (...) {}
+
+                // Brief inter-action focus settle inside batched micro-actions (e.g. ctrl+l -> type_text)
+                if (tc_idx + 1 < resp.tool_calls.size() &&
+                    (tc.name == "left_click" || tc.name == "double_click" ||
+                     tc.name == "right_click" || tc.name == "press_key")) {
+                    const std::string& next_name = resp.tool_calls[tc_idx + 1].name;
+                    if (next_name != "done" && next_name != "speak" &&
+                        next_name != "inspect_screen" && next_name != "annotate") {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                }
             }
 
             if (step_aborted) {
@@ -2320,8 +2583,32 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 continue;
             }
 
+            // Decide tier for the next iteration
+            if (routed_to_vision) {
+                tier = next_tier;
+                if (route_hops < 2) {
+                    // Don't charge a full step budget for an instant System-1 routing hop
+                    --step;
+                    ++route_hops;
+                }
+            } else if (any_action_failed && s1_enabled) {
+                // Escalate to full-resolution System 2 if an action failed
+                tier = TurnTier::SYSTEM2_DEEP;
+                fast_vision_streak = 0;
+            } else if (tier == TurnTier::SYSTEM1_TEXT) {
+                // System 1 executed an action without calling done -> observe result with fast vision
+                tier = TurnTier::SYSTEM1_VISION;
+                fast_vision_streak = 0;
+            } else if (tier == TurnTier::SYSTEM1_VISION && s1_enabled) {
+                ++fast_vision_streak;
+                if (fast_vision_streak >= 2) {
+                    // Auto-promote to full-res System 2 after 2 fast visual steps
+                    tier = TurnTier::SYSTEM2_DEEP;
+                }
+            }
+
             // Brief settle delay before next screenshot so apps finish rendering
-            if (config_.computer_use.step_delay_ms > 0) {
+            if (!skip_step_delay && config_.computer_use.step_delay_ms > 0) {
                 std::unique_lock<std::mutex> lock(state_mutex_);
                 control_cv_.wait_for(
                     lock,

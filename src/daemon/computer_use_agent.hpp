@@ -125,6 +125,7 @@ private:
     std::string stop_reason_;
     std::string current_goal_;
     int current_step_ = 0;
+    ScreenFrameMeta last_frame_meta_;
 
     // Confirmation synchronization
     std::mutex confirm_mutex_;
@@ -158,7 +159,8 @@ private:
 
     // ShellBridge D-Bus RPC helpers (called from worker thread)
     bool ping_shell_bridge();
-    ScreenFrameMeta capture_screen();
+    ScreenFrameMeta get_desktop_context();
+    ScreenFrameMeta capture_screen(int max_dim_override = 0);
     std::string perform_shell_action(const std::string& action_json);
     void set_overlay_state(const std::string& state_str, const std::string& detail = "");
     void show_overlay_confirmation(const std::string& id, const std::string& summary);

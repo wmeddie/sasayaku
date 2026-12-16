@@ -25,6 +25,9 @@ const BRIDGE_XML = `
     <method name="Ping">
       <arg type="b" name="alive" direction="out"/>
     </method>
+    <method name="GetDesktopContext">
+      <arg type="s" name="result_json" direction="out"/>
+    </method>
     <method name="CaptureScreen">
       <arg type="i" name="max_dim" direction="in"/>
       <arg type="i" name="jpeg_quality" direction="in"/>
@@ -125,6 +128,31 @@ export class ShellBridge {
 
     Ping() {
         return true;
+    }
+
+    GetDesktopContext() {
+        const focusWin = global.display.focus_window;
+        const monitors = Main.layoutManager.monitors;
+        let monIdx = Main.layoutManager.primaryIndex;
+        if (focusWin) {
+            const winMon = focusWin.get_monitor();
+            if (winMon >= 0 && winMon < monitors.length)
+                monIdx = winMon;
+        }
+        const mon = monitors[monIdx] ?? Main.layoutManager.primaryMonitor;
+        const [cursorX, cursorY] = global.get_pointer();
+        return JSON.stringify({
+            ok: Boolean(mon),
+            monitor_index: monIdx,
+            monitor_x: mon?.x ?? 0,
+            monitor_y: mon?.y ?? 0,
+            monitor_w: mon?.width ?? 0,
+            monitor_h: mon?.height ?? 0,
+            cursor_x: Math.round(cursorX),
+            cursor_y: Math.round(cursorY),
+            active_window_title: focusWin?.get_title?.() ?? '',
+            active_window_class: focusWin?.get_wm_class?.() ?? '',
+        });
     }
 
     SetOverlayState(stateJson) {

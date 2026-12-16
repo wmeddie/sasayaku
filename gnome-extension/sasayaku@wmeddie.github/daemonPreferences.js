@@ -125,10 +125,15 @@ export function createDaemonPage(window, store = new DaemonConfigStore()) {
     entry(computerUse, 'cu_base_url', 'Vision API base URL');
     entry(computerUse, 'cu_api_key', 'Vision API key', true);
     entry(computerUse, 'cu_model', 'Vision model');
-    toggle(computerUse, 'cu_enable_thinking', 'Enable model thinking',
-        'Uses deeper reasoning per step (slightly slower than fast mode).');
+    toggle(computerUse, 'cu_system1_enabled', 'Fast System 1 reflexes',
+        'Decide direct actions/shortcuts without a screenshot first; escalate to vision or deep mode only when needed.');
+    toggle(computerUse, 'cu_system2_thinking', 'Deep thinking on System 2 escalation',
+        'Enable deeper model thinking automatically when a task escalates to full-resolution deep mode.');
+    toggle(computerUse, 'cu_enable_thinking', 'Always enable thinking',
+        'Force model thinking on every deep step (slower).');
     spin(computerUse, 'cu_max_steps', 'Maximum steps per run', 1, 100, 1);
-    spin(computerUse, 'cu_image_max_dim', 'Screenshot max dimension (px)', 640, 2560, 64);
+    spin(computerUse, 'cu_fast_image_max_dim', 'Fast screenshot max dimension (px)', 480, 1920, 64);
+    spin(computerUse, 'cu_image_max_dim', 'Full screenshot max dimension (px)', 640, 2560, 64);
     toggle(computerUse, 'cu_confirm_risky', 'Confirm risky actions',
         'Prompt inline before typing into terminals or running destructive shortcuts.');
     toggle(computerUse, 'cu_vad_barge_in', 'Hands-free voice barge-in (VAD)',
@@ -215,8 +220,11 @@ export function createDaemonPage(window, store = new DaemonConfigStore()) {
             fields.cu_base_url.text = cu.base_url;
             fields.cu_api_key.text = cu.api_key;
             fields.cu_model.text = cu.model;
+            fields.cu_system1_enabled.active = cu.system1_enabled;
+            fields.cu_system2_thinking.active = cu.system2_thinking;
             fields.cu_enable_thinking.active = cu.enable_thinking;
             fields.cu_max_steps.value = cu.max_steps;
+            fields.cu_fast_image_max_dim.value = cu.fast_image_max_dim;
             fields.cu_image_max_dim.value = cu.image_max_dim;
             fields.cu_confirm_risky.active = cu.confirm_risky;
             fields.cu_vad_barge_in.active = cu.vad_barge_in;
@@ -284,6 +292,9 @@ export function createDaemonPage(window, store = new DaemonConfigStore()) {
                     api_key: fields.cu_api_key.text,
                     model: cuModel,
                     enable_thinking: fields.cu_enable_thinking.active,
+                    system1_enabled: fields.cu_system1_enabled.active,
+                    system2_thinking: fields.cu_system2_thinking.active,
+                    fast_image_max_dim: fields.cu_fast_image_max_dim.value,
                     max_steps: fields.cu_max_steps.value,
                     image_max_dim: fields.cu_image_max_dim.value,
                     confirm_risky: fields.cu_confirm_risky.active,

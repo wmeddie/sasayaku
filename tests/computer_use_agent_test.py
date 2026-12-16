@@ -65,6 +65,9 @@ BRIDGE_XML = """
     <method name="Ping">
       <arg type="b" name="alive" direction="out"/>
     </method>
+    <method name="GetDesktopContext">
+      <arg type="s" name="result_json" direction="out"/>
+    </method>
     <method name="CaptureScreen">
       <arg type="i" name="max_dim" direction="in"/>
       <arg type="i" name="jpeg_quality" direction="in"/>
@@ -102,6 +105,7 @@ class MockShellBridge:
     def __init__(self, frame_path: Path):
         self.frame_path = frame_path
         self.actions = []
+        self.capture_calls = []
         self.overlay_states = []
         self.confirmations = []
         self.aborted_count = 0
@@ -139,7 +143,23 @@ class MockShellBridge:
     def _handle_call(self, _conn, _sender, _path, _iface, method, params, invocation):
         if method == 'Ping':
             invocation.return_value(GLib.Variant('(b)', (True,)))
+        elif method == 'GetDesktopContext':
+            ctx = {
+                'ok': True,
+                'monitor_index': 0,
+                'monitor_x': 0,
+                'monitor_y': 0,
+                'monitor_w': 1920,
+                'monitor_h': 1080,
+                'cursor_x': 960,
+                'cursor_y': 540,
+                'active_window_title': self.active_window_title,
+                'active_window_class': self.active_window_class,
+            }
+            invocation.return_value(GLib.Variant('(s)', (json.dumps(ctx),)))
         elif method == 'CaptureScreen':
+            max_dim, quality = params.unpack()
+            self.capture_calls.append((max_dim, quality))
             meta = {
                 'ok': True,
                 'path': str(self.frame_path),
@@ -229,7 +249,25 @@ def main():
 
                 if scenario['mode'] == 'full_flow':
                     if step == 1:
-                        # Step 1: left_click at screenshot (640, 360) -> logical (960, 540)
+                        # System 1a text-only decision: must have 0 images and fast mode
+                        assert isinstance(body['messages'][-1]['content'], str), body['messages'][-1]
+                        assert '[SYSTEM1 FAST_DECISION' in body['messages'][-1]['content']
+                        assert body['chat_template_kwargs']['enable_thinking'] is False
+                        msg = {
+                            'role': 'assistant',
+                            'content': '',
+                            'tool_calls': [{
+                                'id': 'call_0',
+                                'type': 'function',
+                                'function': {
+                                    'name': 'inspect_screen',
+                                    'arguments': json.dumps({'mode': 'fast', 'reason': 'Locate center button'})
+                                }
+                            }]
+                        }
+                    elif step == 2:
+                        # System 1b fast vision: left_click at screenshot (640, 360) -> logical (960, 540)
+                        assert body['chat_template_kwargs']['enable_thinking'] is False
                         msg = {
                             'role': 'assistant',
                             'content': 'Clicking the center button.',
@@ -242,8 +280,8 @@ def main():
                                 }
                             }]
                         }
-                    elif step == 2:
-                        # Step 2: risky command -> should trigger ShowConfirmation
+                    elif step == 3:
+                        # Risky command -> should trigger ShowConfirmation
                         msg = {
                             'role': 'assistant',
                             'content': 'Running a privileged command.',
@@ -256,8 +294,8 @@ def main():
                                 }
                             }]
                         }
-                    elif step == 3:
-                        # Step 3: user denied! Verify denied_by_user was sent back, then use Tutor annotate + speak
+                    elif step == 4:
+                        # User denied! Verify denied_by_user was sent back, then use Tutor annotate + speak
                         tool_msg = body['messages'][-2]
                         assert tool_msg['role'] == 'tool', f'Expected tool result, got {tool_msg}'
                         assert 'denied_by_user' in tool_msg['content'], f'Expected denial feedback: {tool_msg}'
@@ -289,13 +327,13 @@ def main():
                             ]
                         }
                     else:
-                        # Step 4: finish! Also verify rolling image history capped at 2 images.
+                        # Final step: verify KV-cache-friendly image cap (strictly <= 1 image in history)
                         img_count = sum(
                             1 for m in body['messages']
                             if isinstance(m.get('content'), list)
                             and any(p.get('type') == 'image_url' for p in m['content'])
                         )
-                        assert img_count <= 2, f'Expected max 2 images in history, got {img_count}'
+                        assert img_count <= 1, f'Expected max 1 image for KV-cache efficiency, got {img_count}'
                         msg = {
                             'role': 'assistant',
                             'content': '',
@@ -310,9 +348,12 @@ def main():
                         }
                 elif scenario['mode'] == 'live_session_flow':
                     if step == 1:
+                        # System 1a text-only reflex: batch shortcuts + scroll without any screenshot, then escalate deep!
+                        assert isinstance(body['messages'][-1]['content'], str), body['messages'][-1]
+                        assert body['chat_template_kwargs']['enable_thinking'] is False
                         msg = {
                             'role': 'assistant',
-                            'content': 'Testing key normalization, chrome:// rejection, and temporary highlight.',
+                            'content': 'Testing zero-screenshot System 1 batch + System 2 deep escalation.',
                             'tool_calls': [
                                 {
                                     'id': 'call_live_chrome_url',
@@ -355,6 +396,38 @@ def main():
                                     }
                                 },
                                 {
+                                    'id': 'call_live_scroll',
+                                    'type': 'function',
+                                    'function': {
+                                        'name': 'scroll',
+                                        'arguments': json.dumps({'direction': 'down', 'amount': 4})
+                                    }
+                                },
+                                {
+                                    'id': 'call_live_escalate',
+                                    'type': 'function',
+                                    'function': {
+                                        'name': 'inspect_screen',
+                                        'arguments': json.dumps({'mode': 'deep', 'reason': 'Inspect UI carefully to annotate'})
+                                    }
+                                }
+                            ]
+                        }
+                    else:
+                        # System 2 deep turn: verify enable_thinking=True and chrome://history error
+                        assert body['chat_template_kwargs']['enable_thinking'] is True, body
+                        chrome_tool_msgs = [
+                            m for m in body['messages']
+                            if m.get('role') == 'tool' and m.get('tool_call_id') == 'call_live_chrome_url'
+                        ]
+                        assert chrome_tool_msgs, body['messages']
+                        chrome_res = json.loads(chrome_tool_msgs[-1]['content'])
+                        assert chrome_res.get('ok') is False and 'ctrl+h' in chrome_res.get('error', ''), chrome_res
+                        msg = {
+                            'role': 'assistant',
+                            'content': '',
+                            'tool_calls': [
+                                {
                                     'id': 'call_live_1',
                                     'type': 'function',
                                     'function': {
@@ -368,29 +441,16 @@ def main():
                                             'duration_ms': 4500,
                                         })
                                     }
+                                },
+                                {
+                                    'id': f'call_live_done_{step}',
+                                    'type': 'function',
+                                    'function': {
+                                        'name': 'done',
+                                        'arguments': json.dumps({'summary': 'Highlighted it for you.'})
+                                    }
                                 }
                             ]
-                        }
-                    else:
-                        # Verify launch_app(chrome://history) returned ok:false with ctrl+h guidance
-                        chrome_tool_msgs = [
-                            m for m in body['messages']
-                            if m.get('role') == 'tool' and m.get('tool_call_id') == 'call_live_chrome_url'
-                        ]
-                        assert chrome_tool_msgs, body['messages']
-                        chrome_res = json.loads(chrome_tool_msgs[-1]['content'])
-                        assert chrome_res.get('ok') is False and 'ctrl+h' in chrome_res.get('error', ''), chrome_res
-                        msg = {
-                            'role': 'assistant',
-                            'content': '',
-                            'tool_calls': [{
-                                'id': f'call_live_done_{step}',
-                                'type': 'function',
-                                'function': {
-                                    'name': 'done',
-                                    'arguments': json.dumps({'summary': 'Highlighted it for you.'})
-                                }
-                            }]
                         }
                 else:
                     # takeover_steer_flow: pause briefly on first VLM call so mouse takeover can interrupt it
@@ -445,10 +505,14 @@ def main():
                 'api_key': 'local',
                 'model': 'mock-vision-model',
                 'enable_thinking': False,
+                'system1_enabled': True,
+                'system2_thinking': True,
+                'fast_image_max_dim': 896,
+                'image_max_dim': 1280,
                 'max_steps': 8,
                 'step_delay_ms': 20,
                 'action_preview_ms': 10,
-                'max_image_history': 2,
+                'max_image_history': 1,
                 'confirm_risky': True,
                 'vad_barge_in': False,
                 'tts': {
@@ -506,14 +570,18 @@ def main():
                 else:
                     raise AssertionError(f'Agent did not return to idle; log:\n{log_path.read_text()}')
 
-                # Verify VLM received multimodal image_url, tools, and enable_thinking=False
-                assert len(vlm_requests) == 4, f'Expected 4 VLM turns, got {len(vlm_requests)}'
+                # Verify System 1a (text-only) -> System 1b (896px vision) -> risky deny -> annotate -> done
+                assert len(vlm_requests) == 5, f'Expected 5 VLM turns, got {len(vlm_requests)}'
                 first_req = vlm_requests[0]
                 assert first_req['chat_template_kwargs']['enable_thinking'] is False
-                assert len(first_req['tools']) >= 12
-                user_parts = first_req['messages'][1]['content']
+                assert len(first_req['tools']) >= 13
+                assert isinstance(first_req['messages'][1]['content'], str), first_req['messages'][1]
+                # Second VLM request should carry the 896px fast screenshot
+                second_req = vlm_requests[1]
+                user_parts = second_req['messages'][-1]['content']
                 assert any(p.get('type') == 'image_url' and p['image_url']['url'].startswith('data:image/jpeg;base64,')
                            for p in user_parts), user_parts
+                assert bridge.capture_calls[0][0] == 896, f'Expected 896px fast capture, got {bridge.capture_calls}'
 
                 # Verify exact coordinate scaling (640,360 on 1280x720 -> 960,540 on 1920x1080)
                 click_acts = [a for a in bridge.actions if a['type'] == 'left_click']
@@ -577,10 +645,11 @@ def main():
                 )
                 assert found_steer, f'Steering text missing in resumed VLM requests: {resumed_reqs}'
 
-                # --- Test 3: Live Guide (Yudo) Listening Session (starts directly in listening, temp annotate, returns to listening) ---
+                # --- Test 3: Live Guide (Yudo) Listening Session (System 1a zero-screenshot batch + System 2 deep 1280px thinking) ---
                 scenario['mode'] = 'live_session_flow'
                 scenario['step'] = 0
                 actions_before = len(bridge.actions)
+                captures_before = len(bridge.capture_calls)
 
                 live_res = call('StartLiveSession')
                 assert 'true' in live_res, live_res
@@ -600,8 +669,14 @@ def main():
                 else:
                     raise AssertionError(f'Live session did not return to listening; state={call("GetAgentState")}')
 
+                # Verify System 2 deep escalation requested full 1280px capture (only 1 capture for the whole 2-turn live flow!)
+                live_captures = bridge.capture_calls[captures_before:]
+                assert len(live_captures) == 1 and live_captures[0][0] == 1280, f'Expected single 1280px deep capture, got {live_captures}'
+
                 key_acts = [a['keys'] for a in bridge.actions[actions_before:] if a['type'] == 'press_key']
                 assert key_acts == ['ctrl+t', 'ctrl+h', 'ctrl+h', 'Ctrl+l'], f'Unexpected normalized keys: {key_acts}'
+                scroll_acts = [a for a in bridge.actions[actions_before:] if a['type'] == 'scroll']
+                assert len(scroll_acts) == 1 and scroll_acts[0]['direction'] == 'down' and abs(scroll_acts[0]['x'] - 960.0) < 0.5, scroll_acts
 
                 temp_anns = [a for a in bridge.actions[actions_before:] if a['type'] == 'annotate']
                 assert len(temp_anns) == 1, temp_anns
