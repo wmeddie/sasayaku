@@ -141,6 +141,28 @@ export class ShellBridge {
         }
         const mon = monitors[monIdx] ?? Main.layoutManager.primaryMonitor;
         const [cursorX, cursorY] = global.get_pointer();
+
+        const openWindows = [];
+        try {
+            const actors = global.get_window_actors();
+            for (const actor of actors) {
+                const win = actor.meta_window;
+                if (!win || win.is_skip_taskbar())
+                    continue;
+                const title = win.get_title?.() ?? '';
+                const cls = win.get_wm_class?.() ?? '';
+                if (!title && !cls)
+                    continue;
+                openWindows.push({
+                    title,
+                    wm_class: cls,
+                    focused: win === focusWin,
+                });
+                if (openWindows.length >= 16)
+                    break;
+            }
+        } catch (_e) { /* best-effort window listing */ }
+
         return JSON.stringify({
             ok: Boolean(mon),
             monitor_index: monIdx,
@@ -152,6 +174,7 @@ export class ShellBridge {
             cursor_y: Math.round(cursorY),
             active_window_title: focusWin?.get_title?.() ?? '',
             active_window_class: focusWin?.get_wm_class?.() ?? '',
+            open_windows: openWindows,
         });
     }
 
@@ -403,6 +426,51 @@ export class ShellBridge {
             case 'clear_annotations': {
                 this._overlay?.clearAnnotations();
                 finish({ok: true});
+                return;
+            }
+            case 'focus_window': {
+                const query = String(action.query ?? '').trim().toLowerCase();
+                if (!query) {
+                    finish({ok: false, error: 'Missing window query'});
+                    return;
+                }
+                let bestWin = null;
+                let bestScore = 0;
+                for (const actor of global.get_window_actors()) {
+                    const win = actor.meta_window;
+                    if (!win || win.is_skip_taskbar())
+                        continue;
+                    const title = (win.get_title?.() ?? '').toLowerCase();
+                    const cls = (win.get_wm_class?.() ?? '').toLowerCase();
+                    let score = 0;
+                    if (title === query || cls === query)
+                        score = 100;
+                    else if (title.includes(query))
+                        score = 80;
+                    else if (cls.includes(query))
+                        score = 60;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestWin = win;
+                    }
+                }
+                if (!bestWin) {
+                    finish({ok: false, error: `No open window matching: ${action.query}`});
+                    return;
+                }
+                try {
+                    const ws = bestWin.get_workspace?.();
+                    if (ws && ws !== global.workspace_manager.get_active_workspace())
+                        ws.activate(global.get_current_time());
+                    bestWin.activate(global.get_current_time());
+                    finish({
+                        ok: true,
+                        title: bestWin.get_title?.() ?? '',
+                        wm_class: bestWin.get_wm_class?.() ?? '',
+                    });
+                } catch (e) {
+                    finish({ok: false, error: e?.message ?? String(e)});
+                }
                 return;
             }
             default:

@@ -155,6 +155,10 @@ class MockShellBridge:
                 'cursor_y': 540,
                 'active_window_title': self.active_window_title,
                 'active_window_class': self.active_window_class,
+                'open_windows': [
+                    {'title': '2048 - Google Chrome', 'wm_class': 'google-chrome', 'focused': False},
+                    {'title': self.active_window_title, 'wm_class': self.active_window_class, 'focused': True},
+                ],
             }
             invocation.return_value(GLib.Variant('(s)', (json.dumps(ctx),)))
         elif method == 'CaptureScreen':
@@ -175,6 +179,10 @@ class MockShellBridge:
                 'cursor_y': 540,
                 'active_window_title': self.active_window_title,
                 'active_window_class': self.active_window_class,
+                'open_windows': [
+                    {'title': '2048 - Google Chrome', 'wm_class': 'google-chrome', 'focused': False},
+                    {'title': self.active_window_title, 'wm_class': self.active_window_class, 'focused': True},
+                ],
             }
             invocation.return_value(GLib.Variant('(s)', (json.dumps(meta),)))
         elif method == 'PerformAction':
@@ -249,9 +257,10 @@ def main():
 
                 if scenario['mode'] == 'full_flow':
                     if step == 1:
-                        # System 1a text-only decision: must have 0 images and fast mode
+                        # System 1a text-only decision: must have 0 images, fast mode, and live Open windows list
                         assert isinstance(body['messages'][-1]['content'], str), body['messages'][-1]
                         assert '[SYSTEM1 FAST_DECISION' in body['messages'][-1]['content']
+                        assert '2048 - Google Chrome' in body['messages'][-1]['content'], body['messages'][-1]['content']
                         assert body['chat_template_kwargs']['enable_thinking'] is False
                         msg = {
                             'role': 'assistant',
@@ -404,6 +413,14 @@ def main():
                                     }
                                 },
                                 {
+                                    'id': 'call_live_focus',
+                                    'type': 'function',
+                                    'function': {
+                                        'name': 'focus_window',
+                                        'arguments': json.dumps({'query': '2048'})
+                                    }
+                                },
+                                {
                                     'id': 'call_live_escalate',
                                     'type': 'function',
                                     'function': {
@@ -447,7 +464,9 @@ def main():
                                     'type': 'function',
                                     'function': {
                                         'name': 'done',
-                                        'arguments': json.dumps({'summary': 'Highlighted it for you.'})
+                                        'arguments': json.dumps({
+                                            'summary': 'Highlighted it for you. Highlighted it for you. <tool_call><function=press_key></function></tool_call>'
+                                        })
                                     }
                                 }
                             ]
@@ -675,8 +694,18 @@ def main():
 
                 key_acts = [a['keys'] for a in bridge.actions[actions_before:] if a['type'] == 'press_key']
                 assert key_acts == ['ctrl+t', 'ctrl+h', 'ctrl+h', 'Ctrl+l'], f'Unexpected normalized keys: {key_acts}'
+                focus_acts = [a for a in bridge.actions[actions_before:] if a['type'] == 'focus_window']
+                assert len(focus_acts) == 1 and focus_acts[0]['query'] == '2048', focus_acts
                 scroll_acts = [a for a in bridge.actions[actions_before:] if a['type'] == 'scroll']
                 assert len(scroll_acts) == 1 and scroll_acts[0]['direction'] == 'down' and abs(scroll_acts[0]['x'] - 960.0) < 0.5, scroll_acts
+
+                # Verify TTS sanitization stripped <tool_call> XML and deduplicated repeated sentence
+                for _ in range(40):
+                    if any('highlighted it for you' in r.get('text', '').lower() for r in tts_requests):
+                        break
+                    time.sleep(0.05)
+                live_tts = [r['text'] for r in tts_requests if 'highlighted it for you' in r.get('text', '').lower()]
+                assert live_tts and live_tts[-1] == 'Highlighted it for you.', f'Unexpected sanitized TTS: {live_tts}'
 
                 temp_anns = [a for a in bridge.actions[actions_before:] if a['type'] == 'annotate']
                 assert len(temp_anns) == 1, temp_anns

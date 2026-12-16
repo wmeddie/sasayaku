@@ -59,6 +59,8 @@ struct ScreenFrameMeta {
     int cursor_y = 0;
     std::string active_window_title;
     std::string active_window_class;
+    bool context_live = false;
+    std::vector<std::string> open_windows;
 };
 
 class ComputerUseAgent {

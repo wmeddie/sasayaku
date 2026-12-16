@@ -301,6 +301,102 @@ std::string normalize_key_combo(const json& keys_val) {
     return joined;
 }
 
+std::string sanitize_spoken_text(const std::string& raw) {
+    if (raw.empty()) return "";
+    std::string s = raw;
+
+    // Cut off any leaked model XML / tool-call / thinking markup immediately
+    static const char* kCutMarkers[] = {
+        "<tool_call", "</tool_call", "<function=", "</function",
+        "<parameter=", "</parameter", "<think>", "</think>", "```"
+    };
+    size_t cut_pos = std::string::npos;
+    for (const char* marker : kCutMarkers) {
+        size_t pos = s.find(marker);
+        if (pos != std::string::npos && (cut_pos == std::string::npos || pos < cut_pos)) {
+            cut_pos = pos;
+        }
+    }
+    if (cut_pos != std::string::npos) {
+        s = s.substr(0, cut_pos);
+    }
+
+    // Strip any stray <...> tags and collapse whitespace
+    std::string cleaned;
+    cleaned.reserve(s.size());
+    bool in_tag = false;
+    bool prev_space = true;
+    for (unsigned char c : s) {
+        if (c == '<') {
+            in_tag = true;
+            continue;
+        }
+        if (c == '>') {
+            in_tag = false;
+            continue;
+        }
+        if (in_tag) continue;
+        if (std::isspace(c)) {
+            if (!prev_space) {
+                cleaned.push_back(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push_back(static_cast<char>(c));
+            prev_space = false;
+        }
+    }
+    cleaned = trim_whitespace(cleaned);
+    if (cleaned.empty()) return "";
+
+    // Deduplicate verbatim repeated sentences (e.g. "Done. Done.")
+    std::vector<std::string> sentences;
+    std::string cur;
+    for (size_t i = 0; i < cleaned.size(); ++i) {
+        cur.push_back(cleaned[i]);
+        if ((cleaned[i] == '.' || cleaned[i] == '!' || cleaned[i] == '?') &&
+            (i + 1 == cleaned.size() || std::isspace(static_cast<unsigned char>(cleaned[i + 1])))) {
+            std::string trimmed_sent = trim_whitespace(cur);
+            if (!trimmed_sent.empty()) {
+                bool dup = false;
+                const std::string norm_s = strip_punctuation(trimmed_sent);
+                for (const auto& prev : sentences) {
+                    if (strip_punctuation(prev) == norm_s) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) sentences.push_back(std::move(trimmed_sent));
+            }
+            cur.clear();
+        }
+    }
+    std::string tail = trim_whitespace(cur);
+    if (!tail.empty()) {
+        const std::string norm_t = strip_punctuation(tail);
+        bool dup = false;
+        for (const auto& prev : sentences) {
+            if (strip_punctuation(prev) == norm_t) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) sentences.push_back(std::move(tail));
+    }
+
+    std::string out;
+    for (const auto& sent : sentences) {
+        if (!out.empty() && out.size() + 1 + sent.size() > 260) break;
+        if (!out.empty()) out += ' ';
+        out += sent;
+    }
+    if (out.size() > 260) {
+        size_t sp = out.rfind(' ', 260);
+        out = out.substr(0, sp != std::string::npos ? sp : 260);
+    }
+    return trim_whitespace(out);
+}
+
 json launch_desktop_app(const std::string& app_name, const std::string& url, bool new_window) {
     std::string q = to_lower_ascii(trim_whitespace(app_name));
     std::string clean_url = trim_whitespace(url);
@@ -309,13 +405,15 @@ json launch_desktop_app(const std::string& app_name, const std::string& url, boo
     // promote it to clean_url so it opens directly in the default browser.
     if (clean_url.empty() && !q.empty() && q.find(' ') == std::string::npos) {
         const bool has_scheme = (q.rfind("http://", 0) == 0 || q.rfind("https://", 0) == 0);
+        const bool has_tld4 = q.size() >= 4 &&
+            (q.rfind(".com") == q.size() - 4 || q.rfind(".org") == q.size() - 4 ||
+             q.rfind(".net") == q.size() - 4 || q.rfind(".dev") == q.size() - 4 ||
+             q.rfind(".edu") == q.size() - 4 || q.rfind(".gov") == q.size() - 4);
+        const bool has_tld3 = q.size() >= 3 &&
+            (q.rfind(".io") == q.size() - 3 || q.rfind(".ai") == q.size() - 3 ||
+             q.rfind(".jp") == q.size() - 3 || q.rfind(".co") == q.size() - 3);
         const bool looks_like_domain = (q.rfind("www.", 0) == 0) ||
-            (q.find('.') != std::string::npos &&
-             (q.size() >= 4 && (q.rfind(".com") == q.size() - 4 || q.rfind(".org") == q.size() - 4 ||
-                                q.rfind(".net") == q.size() - 4 || q.rfind(".dev") == q.size() - 4 ||
-                                q.rfind(".edu") == q.size() - 4 || q.rfind(".gov") == q.size() - 4)) ||
-             (q.size() >= 3 && (q.rfind(".io") == q.size() - 3 || q.rfind(".ai") == q.size() - 3 ||
-                                q.rfind(".jp") == q.size() - 3 || q.rfind(".co") == q.size() - 3)));
+            (q.find('.') != std::string::npos && (has_tld4 || has_tld3));
         if (has_scheme) {
             clean_url = trim_whitespace(app_name);
             q.clear();
@@ -961,16 +1059,19 @@ ScreenFrameMeta ComputerUseAgent::get_desktop_context() {
         G_VARIANT_TYPE("(s)"),
         G_DBUS_CALL_FLAGS_NONE, 2000, nullptr, &err);
     if (err) {
-        // Graceful fallback when running against an older ShellBridge session (pre-relogin)
+        // Graceful fallback when running against an older ShellBridge session (pre-relogin):
+        // keep monitor/cursor geometry only — NEVER copy stale active_window_title!
         g_error_free(err);
+        meta.ok = true;
+        meta.context_live = false;
         if (last_frame_meta_.monitor_w > 0) {
-            meta = last_frame_meta_;
-            meta.path.clear();
-            meta.width = 0;
-            meta.height = 0;
-            meta.ok = true;
-        } else {
-            meta.ok = true;
+            meta.monitor_index = last_frame_meta_.monitor_index;
+            meta.monitor_x = last_frame_meta_.monitor_x;
+            meta.monitor_y = last_frame_meta_.monitor_y;
+            meta.monitor_w = last_frame_meta_.monitor_w;
+            meta.monitor_h = last_frame_meta_.monitor_h;
+            meta.cursor_x = last_frame_meta_.cursor_x;
+            meta.cursor_y = last_frame_meta_.cursor_y;
         }
         return meta;
     }
@@ -982,6 +1083,7 @@ ScreenFrameMeta ComputerUseAgent::get_desktop_context() {
     try {
         json j = json::parse(payload);
         meta.ok = j.value("ok", true);
+        meta.context_live = true;
         meta.monitor_index = j.value("monitor_index", 0);
         meta.monitor_x = j.value("monitor_x", 0);
         meta.monitor_y = j.value("monitor_y", 0);
@@ -991,6 +1093,19 @@ ScreenFrameMeta ComputerUseAgent::get_desktop_context() {
         meta.cursor_y = j.value("cursor_y", 0);
         meta.active_window_title = j.value("active_window_title", "");
         meta.active_window_class = j.value("active_window_class", "");
+        if (j.contains("open_windows") && j["open_windows"].is_array()) {
+            for (const auto& w : j["open_windows"]) {
+                if (!w.is_object()) continue;
+                std::string t = w.value("title", "");
+                std::string c = w.value("wm_class", "");
+                bool foc = w.value("focused", false);
+                if (t.size() > 56) t = t.substr(0, 56) + "...";
+                std::string entry = "\"" + t + "\"";
+                if (!c.empty()) entry += " (" + c + ")";
+                if (foc) entry += " [FOCUSED]";
+                meta.open_windows.push_back(std::move(entry));
+            }
+        }
     } catch (const json::exception& e) {
         meta.ok = false;
         meta.error = std::string("Invalid GetDesktopContext JSON: ") + e.what();
@@ -1039,6 +1154,7 @@ ScreenFrameMeta ComputerUseAgent::capture_screen(int max_dim_override) {
         meta.cursor_y = j.value("cursor_y", 0);
         meta.active_window_title = j.value("active_window_title", "");
         meta.active_window_class = j.value("active_window_class", "");
+        meta.context_live = true;
     } catch (const json::exception& e) {
         meta.ok = false;
         meta.error = std::string("Invalid CaptureScreen JSON: ") + e.what();
@@ -1403,14 +1519,18 @@ std::string ComputerUseAgent::build_system_prompt() {
         "- On `[SYSTEM2 DEEP_VISION]` turns, a full-resolution screenshot is attached for complex, detailed, or teaching tasks.\n\n"
         "RULES:\n"
         "1. FAST SYSTEM-1 DECISIONS (on `[SYSTEM1 FAST_DECISION]` turns with no screenshot):\n"
-        "   - ACT IMMEDIATELY without requesting a screenshot whenever pixel coordinates are NOT needed: launching apps/URLs (`launch_app`), web searches (`web_search`), opening files/folders (`open_path`), volume/mute (`system_control`), keyboard shortcuts (`press_key`), typing into an already-focused input (`type_text`), scrolling (`scroll`), or answering pure non-visual questions via `done(summary='...')`.\n"
-        "   - Call `inspect_screen(mode='fast')` when you need to see the screen to click a UI element, locate a text box, or draw a quick highlight.\n"
-        "   - Call `inspect_screen(mode='deep')` whenever the user asks a complex, ambiguous, troubleshooting, or app/UI how-to question (e.g. 'how do I...', 'help me understand...', 'explain...', 'where is...'). NEVER answer app/UI how-to questions from memory without looking — call `inspect_screen(mode='deep')` first so you can inspect the actual window and annotate it.\n"
+        "   - ACT IMMEDIATELY without requesting a screenshot whenever pixel coordinates are NOT needed: switching windows (`focus_window`), launching apps/URLs (`launch_app`), web searches (`web_search`), opening files/folders (`open_path`), volume/mute (`system_control`), keyboard shortcuts (`press_key`), typing into an already-focused input (`type_text`), scrolling (`scroll`), or answering pure non-visual questions via `done(summary='...')`.\n"
+        "   - NEVER claim the user is already on a window/app unless `Active window` explicitly shows it on THIS turn! If `Active window` is `(unknown)` or shows a different window, call `focus_window(query='...')` or `inspect_screen(mode='fast')`.\n"
+        "   - Call `inspect_screen(mode='fast')` when you need to see the screen to click a UI element, read the current screen state (e.g. a game board), or draw a quick highlight.\n"
+        "   - Call `inspect_screen(mode='deep')` whenever the user asks a complex, ambiguous, troubleshooting, or app/UI how-to question (e.g. 'how do I...', 'help me understand...', 'explain...'). NEVER answer app/UI how-to questions from memory without looking — call `inspect_screen(mode='deep')` first.\n"
         "   - NEVER guess pixel coordinates for `left_click`, `double_click`, `right_click`, `left_click_drag`, or `annotate` before calling `inspect_screen`.\n"
-        "2. BATCH ATOMIC ACTIONS IN ONE TURN:\n"
-        "   - Whenever 1-3 actions already complete the user's request, emit them TOGETHER with `done(summary='...')` in the SAME turn so no extra screenshot turn is wasted (e.g. `launch_app(app_name='chrome')` + `done('Opened Chrome.')`; or in a focused browser: `press_key('ctrl+l')` + `type_text('https://x.com', press_enter=true)` + `done('Opening X.')`; or after seeing a text box: `left_click(x, y)` + `type_text('...', press_enter=false)` + `done('Typed your message.')`).\n"
+        "2. BATCH ATOMIC ACTIONS + SILENT COMPLETION:\n"
+        "   - Whenever 1-3 actions already complete the user's request, emit them TOGETHER with `done` in the SAME turn so no extra screenshot turn is wasted.\n"
+        "   - For quick reflex commands (like 'up', 'down', 'left', 'right', 'scroll down', 'new tab', 'switch to Chrome'), call `done(summary='')` with an EMPTY summary so you return to listening immediately and silently without unnecessary narration.\n"
+        "   - Use a brief 1-sentence `done(summary='...')` only when reporting an answer, explaining an annotation, or finishing a larger multi-step task.\n"
         "   - Always set `press_enter=true` inside `type_text` when submitting a URL, search box, or single-line prompt.\n"
         "3. PREFER DIRECT TOOLS FIRST:\n"
+        "   - Switch to an already-open window: `focus_window(query='2048')` or `focus_window(query='chrome')`.\n"
         "   - Open apps/URLs: `launch_app(app_name='chrome', new_window=true)`, `launch_app(app_name='settings')`, `launch_app(url='https://...')`.\n"
         "   - Web search: `web_search(query='...')`.\n"
         "   - Local files/folders: `open_path(path='~/Downloads')`.\n"
@@ -1441,6 +1561,20 @@ std::string ComputerUseAgent::build_tools_json() {
                         {"reason", {{"type", "string"}, {"description", "Short reason why vision or deeper thinking is needed"}}}
                     }},
                     {"required", json::array({"mode"})}
+                }}
+            }}
+        },
+        {
+            {"type", "function"},
+            {"function", {
+                {"name", "focus_window"},
+                {"description", "Switch focus directly to an already-open desktop window matching a title or app name substring (e.g. '2048', 'chrome', 'obs', 'terminal')."},
+                {"parameters", {
+                    {"type", "object"},
+                    {"properties", {
+                        {"query", {{"type", "string"}, {"description", "Substring of the target window title or app class"}}}
+                    }},
+                    {"required", json::array({"query"})}
                 }}
             }}
         },
@@ -1739,13 +1873,12 @@ std::string ComputerUseAgent::build_tools_json() {
             {"type", "function"},
             {"function", {
                 {"name", "done"},
-                {"description", "Mark the task complete and report a concise summary to the user."},
+                {"description", "Mark the task complete. Pass an empty string '' for silent completion on quick single-step commands (e.g. arrow keys, scrolling), or a concise 1-sentence spoken summary."},
                 {"parameters", {
                     {"type", "object"},
                     {"properties", {
-                        {"summary", {{"type", "string"}}}
-                    }},
-                    {"required", json::array({"summary"})}
+                        {"summary", {{"type", "string"}, {"description", "Optional brief spoken summary ('' for silent completion)"}}}
+                    }}
                 }}
             }}
         }
@@ -1918,14 +2051,12 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
             ? TurnTier::SYSTEM1_TEXT
             : (config_.computer_use.enable_thinking ? TurnTier::SYSTEM2_DEEP : TurnTier::SYSTEM1_VISION);
         int route_hops = 0;
-        int fast_vision_streak = 0;
 
-        // Keep conversation history compact across multi-turn live sessions (last 24 entries)
-        if (history.size() > 28) {
+        // Keep conversation history long enough that normal multi-turn sessions stay 100% KV-cached
+        if (history.size() > 80) {
             std::vector<RichMessage> trimmed;
             trimmed.push_back(history.front());
-            // Keep from the next "user" message within the last 16 entries
-            size_t start_idx = history.size() > 16 ? history.size() - 16 : 1;
+            size_t start_idx = history.size() > 40 ? history.size() - 40 : 1;
             while (start_idx < history.size() && history[start_idx].role != "user") {
                 ++start_idx;
             }
@@ -1963,7 +2094,6 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 // Fresh voice steer can often be handled immediately in System 1 text reflex!
                 tier = TurnTier::SYSTEM1_TEXT;
                 route_hops = 0;
-                fast_vision_streak = 0;
             }
 
             // 1. OBSERVE (System 1a skips screenshot completely; System 1b uses compact dim; System 2 uses full dim)
@@ -1982,10 +2112,21 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 } else if (!extra_steer.empty()) {
                     obs_text << "User live update / steering: " << extra_steer << "\n";
                 }
-                obs_text << "Step " << step << "/" << max_steps
-                         << " | Active window: \"" << frame.active_window_title << "\" ("
-                         << frame.active_window_class << ")"
-                         << " | Cursor: (" << frame.cursor_x << ", " << frame.cursor_y << ")";
+                obs_text << "Step " << step << "/" << max_steps;
+                if (frame.context_live) {
+                    obs_text << " | Active window: \"" << frame.active_window_title << "\" ("
+                             << frame.active_window_class << ")"
+                             << " | Cursor: (" << frame.cursor_x << ", " << frame.cursor_y << ")";
+                    if (!frame.open_windows.empty()) {
+                        obs_text << "\nOpen windows: ";
+                        for (size_t wi = 0; wi < frame.open_windows.size(); ++wi) {
+                            if (wi > 0) obs_text << ", ";
+                            obs_text << frame.open_windows[wi];
+                        }
+                    }
+                } else {
+                    obs_text << " | Active window: (unknown — call inspect_screen if you need to check what window is focused)";
+                }
                 obs_msg.content = obs_text.str();
             } else {
                 const int target_dim = (tier == TurnTier::SYSTEM1_VISION && s1_enabled)
@@ -2048,14 +2189,13 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
             const char* tier_tag = "S1-vision";
             if (tier == TurnTier::SYSTEM1_TEXT) {
                 tier_tag = "S1-text";
-                opts.tool_choice = "required";
-                opts.enable_thinking = false;
-                opts.max_tokens_override = std::min(config_.computer_use.max_tokens, 384);
+                opts.enable_thinking = config_.computer_use.enable_thinking;
+                opts.max_tokens_override = std::min(config_.computer_use.max_tokens, 256);
                 opts.temperature_override = std::min(config_.computer_use.temperature, 0.25f);
                 set_state(AgentState::PLANNING, "Deciding…", true);
             } else if (tier == TurnTier::SYSTEM1_VISION) {
                 tier_tag = "S1-vision";
-                opts.enable_thinking = false;
+                opts.enable_thinking = config_.computer_use.enable_thinking;
                 opts.max_tokens_override = std::min(config_.computer_use.max_tokens, 512);
                 opts.temperature_override = std::min(config_.computer_use.temperature, 0.35f);
                 set_state(AgentState::PLANNING, "Thinking…", true);
@@ -2128,7 +2268,7 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
 
             // If the model replied with plain text and no tool calls, treat this request as done!
             if (resp.tool_calls.empty()) {
-                task_summary = trim_whitespace(resp.content);
+                task_summary = sanitize_spoken_text(resp.content);
                 if (task_summary.empty()) task_summary = "Completed.";
                 task_completed = true;
                 tts_client_.speak_async(task_summary);
@@ -2194,7 +2334,10 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
 
                 // Terminal / conversational tools handled directly in daemon
                 if (tc.name == "done") {
-                    task_summary = args.value("summary", resp.content.empty() ? "Done." : resp.content);
+                    const std::string raw_sum = args.contains("summary") && args["summary"].is_string()
+                        ? args["summary"].get<std::string>()
+                        : "";
+                    task_summary = sanitize_spoken_text(raw_sum);
                     task_completed = true;
                     RichMessage tr_msg;
                     tr_msg.role = "tool";
@@ -2203,9 +2346,13 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     tr_msg.content = R"({"ok":true})";
                     history.push_back(std::move(tr_msg));
                     if (callbacks_.on_step) {
-                        callbacks_.on_step(step, max_steps, "Done: " + task_summary, resp.content);
+                        callbacks_.on_step(step, max_steps,
+                                           task_summary.empty() ? "Done" : ("Done: " + task_summary),
+                                           resp.content);
                     }
-                    tts_client_.speak_async(task_summary);
+                    if (!task_summary.empty()) {
+                        tts_client_.speak_async(task_summary);
+                    }
                     step_aborted = true;
                     break;
                 }
@@ -2351,7 +2498,7 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 }
 
                 if (tc.name == "speak") {
-                    const std::string say = args.value("text", "");
+                    const std::string say = sanitize_spoken_text(args.value("text", ""));
                     if (!say.empty()) {
                         set_state(AgentState::ACTING, say, true);
                         tts_client_.speak_async(say);
@@ -2366,7 +2513,8 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 }
 
                 if (tc.name == "ask_user") {
-                    const std::string question = args.value("question", "How would you like to proceed?");
+                    const std::string question = sanitize_spoken_text(
+                        args.value("question", "How would you like to proceed?"));
                     if (callbacks_.on_step) {
                         callbacks_.on_step(step, max_steps, "Asking: " + question, resp.content);
                     }
@@ -2528,6 +2676,10 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     summary = "Highlight: " + args.value("message", "Annotated screen");
                 } else if (tc.name == "clear_annotations") {
                     summary = "Clear annotations";
+                } else if (tc.name == "focus_window") {
+                    std::string q = args.value("query", "");
+                    shell_act["query"] = q;
+                    summary = "Focus " + q;
                 }
 
                 set_state(AgentState::ACTING, summary, true);
@@ -2559,7 +2711,8 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 // Brief inter-action focus settle inside batched micro-actions (e.g. ctrl+l -> type_text)
                 if (tc_idx + 1 < resp.tool_calls.size() &&
                     (tc.name == "left_click" || tc.name == "double_click" ||
-                     tc.name == "right_click" || tc.name == "press_key")) {
+                     tc.name == "right_click" || tc.name == "press_key" ||
+                     tc.name == "focus_window")) {
                     const std::string& next_name = resp.tool_calls[tc_idx + 1].name;
                     if (next_name != "done" && next_name != "speak" &&
                         next_name != "inspect_screen" && next_name != "annotate") {
@@ -2583,7 +2736,7 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 continue;
             }
 
-            // Decide tier for the next iteration
+            // Decide tier for the next iteration (never blindly force System 2 during fast visual loops)
             if (routed_to_vision) {
                 tier = next_tier;
                 if (route_hops < 2) {
@@ -2594,17 +2747,9 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
             } else if (any_action_failed && s1_enabled) {
                 // Escalate to full-resolution System 2 if an action failed
                 tier = TurnTier::SYSTEM2_DEEP;
-                fast_vision_streak = 0;
             } else if (tier == TurnTier::SYSTEM1_TEXT) {
                 // System 1 executed an action without calling done -> observe result with fast vision
                 tier = TurnTier::SYSTEM1_VISION;
-                fast_vision_streak = 0;
-            } else if (tier == TurnTier::SYSTEM1_VISION && s1_enabled) {
-                ++fast_vision_streak;
-                if (fast_vision_streak >= 2) {
-                    // Auto-promote to full-res System 2 after 2 fast visual steps
-                    tier = TurnTier::SYSTEM2_DEEP;
-                }
             }
 
             // Brief settle delay before next screenshot so apps finish rendering

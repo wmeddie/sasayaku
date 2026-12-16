@@ -259,7 +259,7 @@ Example `~/.config/sasayaku/config.json`:
     "timeout_seconds": 90,
     "enable_thinking": false,
     "system1_enabled": true,
-    "system2_thinking": true,
+    "system2_thinking": false,
     "fast_image_max_dim": 896,
     "max_steps": 25,
     "image_max_dim": 1280,

@@ -35,7 +35,7 @@ struct ComputerUseConfig {
     int timeout_seconds = 90;
     bool enable_thinking = false;
     bool system1_enabled = true;      // Fast text-first decision & compact vision reflex
-    bool system2_thinking = true;     // Enable thinking when System 1 escalates to deep mode
+    bool system2_thinking = false;    // Optional thinking on System 2 deep mode (off by default to preserve KV cache)
     int fast_image_max_dim = 896;     // Compact screenshot max dim for System 1 fast vision
     int max_steps = 25;
     int step_delay_ms = 350;
