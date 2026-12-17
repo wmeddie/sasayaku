@@ -2150,7 +2150,9 @@ bool parse_reaction_rule_json(
                 } else if (ja["repeat"].is_string()) {
                     std::string rstr = trim_whitespace(ja["repeat"].get<std::string>());
                     if (rstr.size() >= 3 && rstr.front() == '{' && rstr.back() == '}') {
-                        ract.repeat_slot = trim_whitespace(rstr.substr(1, rstr.size() - 2));
+                        std::string spec = trim_whitespace(rstr.substr(1, rstr.size() - 2));
+                        auto colon = spec.find(':');
+                        ract.repeat_slot = trim_whitespace(colon == std::string::npos ? spec : spec.substr(0, colon));
                     } else {
                         int parsed = 1;
                         if (ReactionTreeManager::parse_spoken_int(rstr, parsed)) {

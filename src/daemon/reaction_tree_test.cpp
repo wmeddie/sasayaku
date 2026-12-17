@@ -9,7 +9,7 @@ static ReactionRule make_key_rule(const std::string& id, std::vector<std::string
     ReactionRule r;
     r.id = id;
     r.triggers = std::move(triggers);
-    r.actions.push_back({"press_key", std::string(R"({"keys":")") + keys + R"("})"});
+    r.actions.push_back({"press_key", std::string(R"({"keys":")") + keys + R"("})", 1, ""});
     return r;
 }
 
@@ -22,7 +22,7 @@ int main() {
     left_n.triggers = {"left {count:int} times", "go left {count:int} times"};
     ReactionAction left_rep;
     left_rep.type = "press_key";
-    left_rep.args_json = R"({"keys":"Left","repeat":"{count}"})";
+    left_rep.args_json = R"({"keys":"Left","repeat":"{count:int}"})";
     left_rep.repeat_slot = "count";
     left_n.actions.push_back(left_rep);
 
@@ -73,23 +73,23 @@ int main() {
     ReactionRule nav_macro;
     nav_macro.id = "open_site";
     nav_macro.triggers = {"go to {site}", "open {site}"};
-    nav_macro.actions.push_back({"press_key", R"({"keys":"ctrl+l"})"});
-    nav_macro.actions.push_back({"wait", R"({"ms":60})"});
-    nav_macro.actions.push_back({"type_text", R"({"text":"{site}","press_enter":true})"});
+    nav_macro.actions.push_back({"press_key", R"({"keys":"ctrl+l"})", 1, ""});
+    nav_macro.actions.push_back({"wait", R"({"ms":60})", 1, ""});
+    nav_macro.actions.push_back({"type_text", R"({"text":"{site}","press_enter":true})", 1, ""});
     nav_macro.speak = "Opening {site}";
 
     // Composite composer macro preserving original casing & internal punctuation
     ReactionRule tweet_macro;
     tweet_macro.id = "draft_tweet";
     tweet_macro.triggers = {"tweet {message}", "write {message}"};
-    tweet_macro.actions.push_back({"left_click", R"({"x":960,"y":540})"});
-    tweet_macro.actions.push_back({"type_text", R"({"text":"{message}","press_enter":false})"});
+    tweet_macro.actions.push_back({"left_click", R"({"x":960,"y":540})", 1, ""});
+    tweet_macro.actions.push_back({"type_text", R"({"text":"{message}","press_enter":false})", 1, ""});
 
     // Bare catch-all "{anything}" MUST be rejected for safety!
     ReactionRule unsafe_wildcard;
     unsafe_wildcard.id = "bad";
     unsafe_wildcard.triggers = {"{anything}"};
-    unsafe_wildcard.actions.push_back({"press_key", R"({"keys":"Return"})"});
+    unsafe_wildcard.actions.push_back({"press_key", R"({"keys":"Return"})", 1, ""});
 
     assert(mgr.set_tree("Chrome", "chrome", 300, true, {nav_macro, tweet_macro, unsafe_wildcard}, 8000));
     assert(mgr.rule_count() == 2);  // unsafe_wildcard dropped!

@@ -210,14 +210,26 @@ std::string substitute_placeholders(
     if (captures.empty() || input.find('{') == std::string::npos) {
         return input;
     }
-    std::string out = input;
-    for (const auto& [k, v] : captures) {
-        const std::string needle = "{" + k + "}";
-        size_t pos = 0;
-        while ((pos = out.find(needle, pos)) != std::string::npos) {
-            out.replace(pos, needle.size(), v);
-            pos += v.size();
+    std::string out;
+    out.reserve(input.size());
+    size_t i = 0;
+    while (i < input.size()) {
+        if (input[i] == '{') {
+            size_t close = input.find('}', i + 1);
+            if (close != std::string::npos) {
+                std::string spec = trim_ws(input.substr(i + 1, close - i - 1));
+                auto colon = spec.find(':');
+                std::string key = trim_ws(colon == std::string::npos ? spec : spec.substr(0, colon));
+                auto it = captures.find(key);
+                if (it != captures.end()) {
+                    out += it->second;
+                    i = close + 1;
+                    continue;
+                }
+            }
         }
+        out.push_back(input[i]);
+        ++i;
     }
     return out;
 }
