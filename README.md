@@ -25,7 +25,8 @@ A local-first voice dictation and **Guide (Yudo)** desktop assistant. Runs entir
 ### Guide (Yudo) — Live Voice & Vision Desktop Assistant *(Linux GNOME)*
 - **Hands-free live listening** — starts listening immediately with adaptive voice activity detection (VAD); speak naturally to give instructions or interrupt/steer mid-task
 - **Temporary screen annotations** — highlights UI elements with auto-fading boxes, circles, arrows, callouts, and freehand paths to *show* you where things are without taking over
-- **Fast System 1 / System 2 loop** — handles direct actions, shortcuts, URLs, and typing immediately without image prefill (~0.4–0.5s), uses compact fast vision + atomic action batching for clicks/highlights, and automatically escalates to full-resolution thinking mode only for complex tasks
+- **Instant Voice Reaction Trees & Parameterized Macros (`set_reactions`)** — the model dynamically pre-compiles context-aware voice-to-action reaction trees (including multi-step composite macros with `{slot}` / `{count:int}` speech capture like `"go to {site}"` → `Ctrl+L` + type + Enter, `"left {count:int} times"`, game arrows, media controls, and nested `next_rules` branches) and quietly refreshes them when you switch windows, executing matching & chained voice cues locally in **<10 ms** with zero LLM latency
+- **Fast System 1 / System 2 loop** — handles direct actions, shortcuts, URLs, and typing immediately without image prefill (~0.4–1.0s), uses compact fast vision + atomic action batching for clicks/highlights, and escalates to full-resolution mode only when needed
 - **Built-in safety & instant takeover** — move your mouse anytime to immediately pause/take back control, double-tap `Escape` (or press `Ctrl+Alt+Esc`) as a kill switch, and approve or deny terminal commands and destructive shortcuts inline
 - **Works with llama.cpp and any OpenAI-compatible Vision model** — `llama.cpp` (`llama-server`), vLLM, LM Studio, or OpenAI API
 - **Optional local spoken feedback** — bundled interruptible [OmniVoice](https://github.com/k2-fsa/OmniVoice) HTTP TTS server ([`scripts/omnivoice_server.py`](scripts/omnivoice_server.py)) that cuts off the instant you speak
@@ -260,6 +261,8 @@ Example `~/.config/sasayaku/config.json`:
     "enable_thinking": false,
     "system1_enabled": true,
     "system2_thinking": false,
+    "reactions_enabled": true,
+    "reaction_auto_refresh": true,
     "fast_image_max_dim": 896,
     "max_steps": 25,
     "image_max_dim": 1280,

@@ -127,6 +127,10 @@ export function createDaemonPage(window, store = new DaemonConfigStore()) {
     entry(computerUse, 'cu_model', 'Vision model');
     toggle(computerUse, 'cu_system1_enabled', 'Fast System 1 reflexes',
         'Decide direct actions/shortcuts without a screenshot first; escalate to vision or deep mode only when needed.');
+    toggle(computerUse, 'cu_reactions_enabled', 'Instant Voice Reaction Trees',
+        'Let the model compile context-aware voice reflexes (e.g. game arrows, media controls) that execute in <10ms locally.');
+    toggle(computerUse, 'cu_reaction_auto_refresh', 'Auto-refresh reactions on window change',
+        'Quietly pre-compile fresh voice reactions in the background when you switch apps during live listening.');
     toggle(computerUse, 'cu_system2_thinking', 'Deep thinking on System 2 escalation',
         'Enable deeper model thinking automatically when a task escalates to full-resolution deep mode.');
     toggle(computerUse, 'cu_enable_thinking', 'Always enable thinking',
@@ -221,6 +225,8 @@ export function createDaemonPage(window, store = new DaemonConfigStore()) {
             fields.cu_api_key.text = cu.api_key;
             fields.cu_model.text = cu.model;
             fields.cu_system1_enabled.active = cu.system1_enabled;
+            fields.cu_reactions_enabled.active = cu.reactions_enabled;
+            fields.cu_reaction_auto_refresh.active = cu.reaction_auto_refresh;
             fields.cu_system2_thinking.active = cu.system2_thinking;
             fields.cu_enable_thinking.active = cu.enable_thinking;
             fields.cu_max_steps.value = cu.max_steps;
@@ -293,6 +299,8 @@ export function createDaemonPage(window, store = new DaemonConfigStore()) {
                     model: cuModel,
                     enable_thinking: fields.cu_enable_thinking.active,
                     system1_enabled: fields.cu_system1_enabled.active,
+                    reactions_enabled: fields.cu_reactions_enabled.active,
+                    reaction_auto_refresh: fields.cu_reaction_auto_refresh.active,
                     system2_thinking: fields.cu_system2_thinking.active,
                     fast_image_max_dim: fields.cu_fast_image_max_dim.value,
                     max_steps: fields.cu_max_steps.value,

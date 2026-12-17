@@ -767,9 +767,16 @@ void ComputerUseAgent::handle_user_takeover(const std::string& reason) {
     if (reason == "double_escape" || reason == "hotkey" || reason == "stop_button") {
         cancel("Stopped by user (" + reason + ")");
     } else if (live_session_.load(std::memory_order_relaxed)) {
+        // Mark window focus uncertain for window-scoped reactions if live context isn't available
+        {
+            std::lock_guard<std::mutex> lock(reaction_mutex_);
+            reaction_tree_.mark_window_changed(now_monotonic_ms());
+        }
         // In live Guide (Yudo) mode, taking over with the mouse cancels the active task
         // and smoothly returns to hands-free Listening standby.
-        cancel_current_task("You took control — listening for your next cue");
+        if (!in_standby_.load(std::memory_order_relaxed)) {
+            cancel_current_task("You took control — listening for your next cue");
+        }
     } else {
         // One-shot run: immediate handoff -> pause & abort in-flight VLM/action!
         vlm_cancel_flag_.store(true, std::memory_order_release);
@@ -858,6 +865,16 @@ bool ComputerUseAgent::start_internal(
         current_goal_ = live_session ? "" : initial_instruction;
         current_step_ = 0;
     }
+    {
+        std::lock_guard<std::mutex> lock(reaction_mutex_);
+        reaction_tree_.clear();
+        pending_reaction_log_.clear();
+        observed_window_sig_.clear();
+        last_refreshed_window_sig_.clear();
+        window_stable_ticks_ = 0;
+    }
+    reactions_armed_.store(false, std::memory_order_release);
+    in_standby_.store(false, std::memory_order_release);
     live_session_.store(live_session, std::memory_order_release);
     stop_requested_.store(false, std::memory_order_release);
     task_abort_requested_.store(false, std::memory_order_release);
@@ -886,6 +903,20 @@ bool ComputerUseAgent::steer(const std::string& instruction) {
     std::cout << "[computer_use] Steering instruction: " << trimmed << std::endl;
     tts_client_.stop_playback();
     vlm_cancel_flag_.store(true, std::memory_order_release);
+
+    // Fast-path Reaction Tree: when standing by in live listening mode, execute matching
+    // voice reflexes immediately (<10ms) with ZERO LLM round-trip!
+    if (config_.computer_use.reactions_enabled &&
+        in_standby_.load(std::memory_order_acquire) &&
+        reactions_armed_.load(std::memory_order_relaxed)) {
+        if (try_execute_reaction(trimmed)) {
+            barge_in_active_.store(false, std::memory_order_release);
+            vlm_cancel_flag_.store(false, std::memory_order_release);
+            control_cv_.notify_all();
+            return true;
+        }
+    }
+
     abort_shell_action();
 
     // If waiting for confirmation, let natural language answer it directly.
@@ -1367,8 +1398,10 @@ void ComputerUseAgent::on_vad_audio(const float* samples, size_t count) {
     constexpr size_t kPreRollMax = WHISPER_SAMPLE_RATE * 5 / 10;    // 500 ms pre-roll
     constexpr int kTriggerSamples = WHISPER_SAMPLE_RATE * 16 / 100; // 160 ms speech onset
     constexpr size_t kMaxUtterance = WHISPER_SAMPLE_RATE * 12;      // 12 s cap
-    const int silence_limit = std::max(WHISPER_SAMPLE_RATE / 2,
-                                       (config_.computer_use.vad_silence_ms * WHISPER_SAMPLE_RATE) / 1000);
+    const int base_silence_limit = std::max(WHISPER_SAMPLE_RATE / 3,
+                                            (config_.computer_use.vad_silence_ms * WHISPER_SAMPLE_RATE) / 1000);
+    const int reaction_silence_limit = std::min(base_silence_limit, (350 * WHISPER_SAMPLE_RATE) / 1000);
+    constexpr size_t kShortReactionMaxSamples = WHISPER_SAMPLE_RATE * 14 / 10; // <= 0.9s speech + 0.5s pre-roll
 
     AudioBuffer finished_utterance;
     bool newly_triggered = false;
@@ -1413,6 +1446,11 @@ void ComputerUseAgent::on_vad_audio(const float* samples, size_t count) {
             } else {
                 vad_silence_samples_ += static_cast<int>(count);
             }
+
+            const bool snappy_reaction = reactions_armed_.load(std::memory_order_relaxed) &&
+                                         in_standby_.load(std::memory_order_relaxed) &&
+                                         vad_utterance_.size() <= kShortReactionMaxSamples;
+            const int silence_limit = snappy_reaction ? reaction_silence_limit : base_silence_limit;
 
             if (vad_silence_samples_ >= silence_limit || vad_utterance_.size() >= kMaxUtterance) {
                 finished_utterance = std::move(vad_utterance_);
@@ -1541,10 +1579,15 @@ std::string ComputerUseAgent::build_system_prompt() {
         "   - Browsers (Chrome/Firefox): `ctrl+n` (new window), `ctrl+t` (new tab), `ctrl+Shift+t` (reopen tab), `ctrl+h` (history), `ctrl+j` (downloads), `ctrl+l` (address bar), `ctrl+f` (find), `ctrl+r` (reload), `ctrl+Tab` / `ctrl+Shift+Tab` (next/prev tab), `alt+Left` / `alt+Right` (back/forward), `ctrl+plus` / `ctrl+minus` / `ctrl+0` (zoom).\n"
         "   - Editing: `ctrl+a` (select all), `ctrl+c` / `ctrl+x` / `ctrl+v` (copy/cut/paste), `ctrl+z` / `ctrl+Shift+z` (undo/redo), `ctrl+s` (save), `ctrl+Shift+c` / `ctrl+Shift+v` (terminal copy/paste).\n"
         "5. COORDINATES: All (x, y) coordinates MUST be exact integer pixel coordinates within the provided screenshot image (0 <= x < width, 0 <= y < height), pointing at the center of the target UI element.\n"
-        "6. TEMPORARY SCREEN ANNOTATIONS & VISUAL GUIDANCE:\n"
+        "6. INSTANT VOICE REACTION TREES & COMPOSITE MACROS (`set_reactions` / `clear_reactions`):\n"
+        "   - Whenever the user enters an interactive app, game, media player, slide deck, or browsing session, proactively call `set_reactions(...)` alongside your action!\n"
+        "   - Each reaction rule can execute a **composite multi-step macro** (e.g. `[left_click, wait, type_text]` or `[press_key('ctrl+l'), wait(60), type_text('{site}', press_enter=true)]`), and triggers can capture spoken parameters with `{slot}` or `{count:int}` placeholders (e.g. `'go to {site}'`, `'find {term}'`, `'tweet {message}'`, `'left {count:int} times'` with `repeat: '{count}'`).\n"
+        "   - Matching utterances (and chained literal phrases like `'up, left, down'`) execute LOCALLY in <10ms with ZERO LLM latency while staying safely scoped to `window_match`.\n"
+        "   - You can also nest `next_rules` inside a rule to create hierarchical reaction trees (e.g. opening a menu transitions to child reaction choices), or clear stale trees with `clear_reactions`.\n"
+        "7. TEMPORARY SCREEN ANNOTATIONS & VISUAL GUIDANCE:\n"
         "   - Use `annotate` freely to draw **temporary** on-screen highlights (`box`, `circle`, `arrow`, `callout`, or freehand `path`) that fade out automatically after `duration_ms` (default 6000 ms; `0` = pinned).\n"
         "   - When asked to SHOW something ('where is...', 'show me...', 'highlight...', 'teach me...'), draw clean temporary annotations with `annotate`, explain briefly with `done(summary)`, and do NOT click unless asked.\n"
-        "7. VOICE FEEDBACK & SAFETY: Keep spoken responses (`speak`, `done`, `ask_user`) brief and conversational (1-2 sentences). Never enter passwords or run destructive commands without confirmation. Call `done(summary)` as soon as the user's goal is achieved.";
+        "8. VOICE FEEDBACK & SAFETY: Keep spoken responses (`speak`, `done`, `ask_user`) brief and conversational (1-2 sentences). Never enter passwords or run destructive commands without confirmation. Call `done(summary)` as soon as the user's goal is achieved.";
 }
 
 std::string ComputerUseAgent::build_tools_json() {
@@ -1872,6 +1915,73 @@ std::string ComputerUseAgent::build_tools_json() {
         {
             {"type", "function"},
             {"function", {
+                {"name", "set_reactions"},
+                {"description", "Install or update an instant local voice-to-action Reaction Tree for the current app/game/context. Each rule can be a multi-step composite macro and capture spoken parameters via {slot} or {count:int} (e.g. 'go to {site}' -> [press_key('ctrl+l'), wait(60), type_text('{site}', press_enter=true)], or 'left {count:int} times' -> [press_key('Left', repeat='{count}')]). Fires locally in <10ms with ZERO LLM delay."},
+                {"parameters", {
+                    {"type", "object"},
+                    {"properties", {
+                        {"context_label", {{"type", "string"}, {"description", "Short label, e.g. 'Playing 2048', 'YouTube video', 'Browsing Chrome'"}}},
+                        {"window_match", {{"type", "string"}, {"description", "Case-insensitive window title/class substring required to fire (e.g. '2048', 'YouTube', 'chrome'). Empty = any window."}}},
+                        {"ttl_seconds", {{"type", "integer"}, {"description", "Auto-expire timeout in seconds (default 300)"}}},
+                        {"replace", {{"type", "boolean"}, {"description", "Replace active tree (default true) or merge by rule id (false)"}}},
+                        {"rules", {
+                            {"type", "array"},
+                            {"items", {
+                                {"type", "object"},
+                                {"properties", {
+                                    {"id", {{"type", "string"}}},
+                                    {"triggers", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Spoken phrases or {slot}/{count:int} templates, e.g. ['up', 'go up'], ['go to {site}'], ['left {count:int} times']"}}},
+                                    {"actions", {
+                                        {"type", "array"},
+                                        {"description", "Ordered composite macro of 1+ actions executed sequentially; any string field may reference '{slot}' captures"},
+                                        {"items", {
+                                            {"type", "object"},
+                                            {"properties", {
+                                                {"type", {{"type", "string"}, {"enum", json::array({"press_key", "type_text", "left_click", "double_click", "right_click", "scroll", "focus_window", "launch_app", "web_search", "open_path", "system_control", "wait"})}}},
+                                                {"keys", {{"type", "string"}}},
+                                                {"text", {{"type", "string"}}},
+                                                {"press_enter", {{"type", "boolean"}}},
+                                                {"x", {{"type", "integer"}}},
+                                                {"y", {{"type", "integer"}}},
+                                                {"direction", {{"type", "string"}}},
+                                                {"amount", {{"type", "integer"}}},
+                                                {"repeat", {{"description", "Repeat count (integer 1-20 or '{count}' capture slot)"}}},
+                                                {"query", {{"type", "string"}}},
+                                                {"app_name", {{"type", "string"}}},
+                                                {"url", {{"type", "string"}}},
+                                                {"path", {{"type", "string"}}},
+                                                {"action", {{"type", "string"}}},
+                                                {"percent", {{"type", "integer"}}},
+                                                {"ms", {{"type", "integer"}}}
+                                            }},
+                                            {"required", json::array({"type"})}
+                                        }}
+                                    }},
+                                    {"speak", {{"type", "string"}, {"description", "Optional brief spoken confirmation supporting '{slot}' (omit or '' for silent instant reflex)"}}},
+                                    {"cooldown_ms", {{"type", "integer"}}},
+                                    {"clear_after_match", {{"type", "boolean"}}},
+                                    {"escalate_after", {{"type", "boolean"}}},
+                                    {"next_rules", {{"type", "array"}, {"description", "Optional child ReactionRule branch activated after this rule matches"}}}
+                                }},
+                                {"required", json::array({"triggers", "actions"})}
+                            }}
+                        }}
+                    }},
+                    {"required", json::array({"context_label", "rules"})}
+                }}
+            }}
+        },
+        {
+            {"type", "function"},
+            {"function", {
+                {"name", "clear_reactions"},
+                {"description", "Clear the active instant voice Reaction Tree."},
+                {"parameters", {{"type", "object"}, {"properties", json::object()}}}
+            }}
+        },
+        {
+            {"type", "function"},
+            {"function", {
                 {"name", "done"},
                 {"description", "Mark the task complete. Pass an empty string '' for silent completion on quick single-step commands (e.g. arrow keys, scrolling), or a concise 1-sentence spoken summary."},
                 {"parameters", {
@@ -1967,6 +2077,391 @@ bool ComputerUseAgent::wait_for_confirmation(const std::string& summary) {
     return allowed;
 }
 
+// --- Dynamic Model-Authored Reaction Tree ---
+
+uint64_t ComputerUseAgent::now_monotonic_ms() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+namespace {
+
+bool parse_reaction_rule_json(
+    const json& jrule,
+    const ScreenFrameMeta& frame,
+    bool has_screenshot,
+    int depth,
+    ReactionRule& out_rule
+) {
+    if (!jrule.is_object() || depth > 4) return false;
+    out_rule = ReactionRule{};
+    out_rule.id = jrule.value("id", "");
+    out_rule.speak = jrule.value("speak", "");
+    out_rule.cooldown_ms = std::max(0, std::min(5000, jrule.value("cooldown_ms", 120)));
+    out_rule.clear_after_match = jrule.value("clear_after_match", false);
+    out_rule.escalate_after = jrule.value("escalate_after", false);
+
+    if (jrule.contains("triggers") && jrule["triggers"].is_array()) {
+        for (const auto& t : jrule["triggers"]) {
+            if (t.is_string()) {
+                std::string s = trim_whitespace(t.get<std::string>());
+                if (!s.empty()) out_rule.triggers.push_back(std::move(s));
+            }
+        }
+    }
+    if (out_rule.triggers.empty()) return false;
+
+    if (jrule.contains("actions") && jrule["actions"].is_array()) {
+        for (const auto& ja : jrule["actions"]) {
+            if (!ja.is_object()) continue;
+            std::string type = ja.value("type", "");
+            if (type.empty()) continue;
+
+            // Block blind pixel click registrations if no screenshot is currently available
+            const bool needs_coords = (type == "left_click" || type == "double_click" || type == "right_click");
+            if (needs_coords && !has_screenshot) {
+                continue;
+            }
+
+            json norm = ja;
+            if (type == "press_key" && ja.contains("keys")) {
+                // Only pre-normalize literal keys; preserve '{slot}' placeholders for runtime substitution
+                if (ja["keys"].is_string() && ja["keys"].get<std::string>().find('{') != std::string::npos) {
+                    norm["keys"] = ja["keys"];
+                } else {
+                    norm["keys"] = normalize_key_combo(ja["keys"]);
+                }
+            } else if (needs_coords) {
+                norm["x"] = map_x(ja.value("x", 0.0), frame);
+                norm["y"] = map_y(ja.value("y", 0.0), frame);
+                norm["logical_coords"] = true;
+            } else if (type == "scroll" && has_screenshot && ja.contains("x") && ja.contains("y")) {
+                norm["x"] = map_x(ja.value("x", frame.width / 2.0), frame);
+                norm["y"] = map_y(ja.value("y", frame.height / 2.0), frame);
+                norm["logical_coords"] = true;
+            }
+
+            ReactionAction ract;
+            ract.type = type;
+            if (ja.contains("repeat")) {
+                if (ja["repeat"].is_number_integer()) {
+                    ract.repeat = std::max(1, std::min(20, ja["repeat"].get<int>()));
+                } else if (ja["repeat"].is_string()) {
+                    std::string rstr = trim_whitespace(ja["repeat"].get<std::string>());
+                    if (rstr.size() >= 3 && rstr.front() == '{' && rstr.back() == '}') {
+                        ract.repeat_slot = trim_whitespace(rstr.substr(1, rstr.size() - 2));
+                    } else {
+                        int parsed = 1;
+                        if (ReactionTreeManager::parse_spoken_int(rstr, parsed)) {
+                            ract.repeat = std::max(1, std::min(20, parsed));
+                        }
+                    }
+                }
+            }
+            ract.args_json = norm.dump();
+            out_rule.actions.push_back(std::move(ract));
+        }
+    }
+    if (out_rule.actions.empty()) return false;
+
+    if (jrule.contains("next_rules") && jrule["next_rules"].is_array()) {
+        for (const auto& jc : jrule["next_rules"]) {
+            ReactionRule child;
+            if (parse_reaction_rule_json(jc, frame, has_screenshot, depth + 1, child)) {
+                out_rule.next_rules.push_back(std::move(child));
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+std::string ComputerUseAgent::apply_set_reactions(
+    const std::string& args_json,
+    const ScreenFrameMeta& frame,
+    bool has_screenshot
+) {
+    json args;
+    try {
+        args = args_json.empty() ? json::object() : json::parse(args_json);
+    } catch (const json::exception& e) {
+        return json({{"ok", false}, {"error", std::string("Invalid set_reactions JSON: ") + e.what()}}).dump();
+    }
+
+    const std::string label = args.value("context_label", "");
+    const std::string win_match = args.value("window_match", "");
+    const int ttl = args.value("ttl_seconds", 300);
+    const bool replace = args.value("replace", true);
+
+    std::vector<ReactionRule> parsed;
+    if (args.contains("rules") && args["rules"].is_array()) {
+        for (const auto& jr : args["rules"]) {
+            ReactionRule rule;
+            if (parse_reaction_rule_json(jr, frame, has_screenshot, 0, rule)) {
+                parsed.push_back(std::move(rule));
+            }
+        }
+    }
+
+    if (parsed.empty() && !replace) {
+        return json({{"ok", false}, {"error", "No valid reaction rules provided"}}).dump();
+    }
+
+    size_t active_count = 0;
+    std::string summary;
+    {
+        std::lock_guard<std::mutex> lock(reaction_mutex_);
+        reaction_tree_.set_tree(label, win_match, ttl, replace, std::move(parsed), now_monotonic_ms());
+        active_count = reaction_tree_.rule_count();
+        summary = reaction_tree_.describe_for_prompt();
+        if (frame.context_live && (!frame.active_window_class.empty() || !frame.active_window_title.empty())) {
+            last_refreshed_window_sig_ = frame.active_window_class + "|" + frame.active_window_title;
+        }
+    }
+    reactions_armed_.store(active_count > 0, std::memory_order_release);
+
+    std::cout << "[computer_use] Reaction tree armed (" << active_count << " rules): " << summary << std::endl;
+    return json({{"ok", true}, {"active_rules", active_count}, {"summary", summary}}).dump();
+}
+
+std::string ComputerUseAgent::drain_reaction_log() {
+    std::lock_guard<std::mutex> lock(reaction_mutex_);
+    if (pending_reaction_log_.empty()) return "";
+    std::ostringstream out;
+    for (size_t i = 0; i < pending_reaction_log_.size(); ++i) {
+        if (i > 0) out << "; ";
+        out << pending_reaction_log_[i];
+    }
+    pending_reaction_log_.clear();
+    return out.str();
+}
+
+std::string ComputerUseAgent::describe_active_reactions() {
+    std::lock_guard<std::mutex> lock(reaction_mutex_);
+    return reaction_tree_.describe_for_prompt();
+}
+
+bool ComputerUseAgent::try_execute_reaction(const std::string& transcript) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint64_t now_ms = now_monotonic_ms();
+
+    // Verify live window context (<1ms) so window-scoped reactions never misfire in another app
+    ScreenFrameMeta ctx = get_desktop_context();
+
+    ReactionMatch match;
+    {
+        std::lock_guard<std::mutex> lock(reaction_mutex_);
+        if (!reaction_tree_.is_armed_for(ctx.active_window_title, ctx.active_window_class, ctx.context_live, now_ms)) {
+            if (!reaction_tree_.has_rules()) {
+                reactions_armed_.store(false, std::memory_order_release);
+            }
+            return false;
+        }
+        match = reaction_tree_.match_utterance(
+            transcript, ctx.active_window_title, ctx.active_window_class, ctx.context_live, now_ms);
+        if (!reaction_tree_.has_rules()) {
+            reactions_armed_.store(false, std::memory_order_release);
+        }
+    }
+
+    if (!match.matched || match.actions.empty()) {
+        return false;
+    }
+
+    // Safety check: NEVER bypass risky-action confirmation inside a reaction tree!
+    if (config_.computer_use.confirm_risky) {
+        for (const auto& act : match.actions) {
+            std::string risk_summary;
+            if (is_risky_action(act.type, act.args_json, ctx, risk_summary)) {
+                std::cout << "[computer_use] Reaction deferred to LLM for confirmation (" << risk_summary << ")" << std::endl;
+                return false;
+            }
+        }
+    }
+
+    // Execute every matched action immediately (<10ms!)
+    for (size_t i = 0; i < match.actions.size(); ++i) {
+        const auto& act = match.actions[i];
+        json aargs;
+        try {
+            aargs = act.args_json.empty() ? json::object() : json::parse(act.args_json);
+        } catch (...) {
+            continue;
+        }
+
+        if (act.type == "launch_app") {
+            launch_desktop_app(aargs.value("app_name", ""), aargs.value("url", ""), aargs.value("new_window", true));
+        } else if (act.type == "web_search") {
+            const std::string q = aargs.value("query", "");
+            launch_desktop_app(aargs.value("browser", ""), "https://www.google.com/search?q=" + url_encode(q),
+                               aargs.value("new_window", false));
+        } else if (act.type == "open_path") {
+            open_local_path(aargs.value("path", ""));
+        } else if (act.type == "system_control") {
+            run_system_control(aargs.value("action", ""), aargs.value("percent", 10));
+        } else {
+            json shell_act;
+            shell_act["type"] = act.type;
+            shell_act["preview_ms"] = 0;  // Zero preview delay for instant reflexes!
+            if (act.type == "press_key") {
+                shell_act["keys"] = aargs.contains("keys") ? normalize_key_combo(aargs["keys"]) : "";
+            } else if (act.type == "type_text") {
+                shell_act["text"] = aargs.value("text", "");
+                shell_act["press_enter"] = aargs.value("press_enter", false);
+            } else if (act.type == "left_click" || act.type == "double_click" || act.type == "right_click") {
+                shell_act["x"] = aargs.value("x", 0.0);
+                shell_act["y"] = aargs.value("y", 0.0);
+            } else if (act.type == "scroll") {
+                double sx = aargs.value("logical_coords", false)
+                    ? aargs.value("x", static_cast<double>(ctx.cursor_x))
+                    : (ctx.cursor_x > 2 ? ctx.cursor_x : (ctx.monitor_w > 0 ? ctx.monitor_x + ctx.monitor_w / 2.0 : 640.0));
+                double sy = aargs.value("logical_coords", false)
+                    ? aargs.value("y", static_cast<double>(ctx.cursor_y))
+                    : (ctx.cursor_y > 2 ? ctx.cursor_y : (ctx.monitor_h > 0 ? ctx.monitor_y + ctx.monitor_h / 2.0 : 360.0));
+                shell_act["x"] = sx;
+                shell_act["y"] = sy;
+                shell_act["direction"] = aargs.value("direction", "down");
+                shell_act["amount"] = aargs.value("amount", 3);
+            } else if (act.type == "focus_window") {
+                shell_act["query"] = aargs.value("query", "");
+            } else if (act.type == "wait") {
+                shell_act["ms"] = aargs.value("ms", 100);
+            }
+            perform_shell_action(shell_act.dump());
+        }
+
+        if (i + 1 < match.actions.size()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(55));
+        }
+    }
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    std::string ids_joined;
+    for (size_t i = 0; i < match.matched_rule_ids.size(); ++i) {
+        if (i > 0) ids_joined += "+";
+        ids_joined += match.matched_rule_ids[i];
+    }
+
+    std::cout << "[computer_use] Reaction hit [" << match.context_label << " / " << ids_joined
+              << "] (" << elapsed_ms << "ms): \"" << transcript << "\"" << std::endl;
+
+    {
+        std::lock_guard<std::mutex> lock(reaction_mutex_);
+        pending_reaction_log_.push_back("\"" + transcript + "\" -> " + ids_joined);
+        if (pending_reaction_log_.size() > 12) {
+            pending_reaction_log_.erase(pending_reaction_log_.begin());
+        }
+    }
+
+    const std::string spoken = sanitize_spoken_text(match.speak);
+    if (!spoken.empty()) {
+        tts_client_.speak_async(spoken);
+    }
+
+    if (!match.escalate_after) {
+        set_state(AgentState::LISTENING, "⚡ " + transcript, true);
+        return true;
+    }
+    return false;
+}
+
+void ComputerUseAgent::maybe_refresh_reactions_in_background(
+    const RichMessage& sys_msg,
+    const std::string& tools_json
+) {
+    if (!config_.computer_use.reactions_enabled) return;
+
+    ScreenFrameMeta ctx = get_desktop_context();
+    if (!ctx.context_live) return;
+
+    const uint64_t now_ms = now_monotonic_ms();
+    const std::string sig = ctx.active_window_class + "|" + ctx.active_window_title;
+    if (sig == "|") return;
+
+    bool need_refresh = false;
+    std::string current_desc;
+    {
+        std::lock_guard<std::mutex> lock(reaction_mutex_);
+        const bool still_valid = reaction_tree_.is_armed_for(
+            ctx.active_window_title, ctx.active_window_class, true, now_ms);
+        reactions_armed_.store(still_valid, std::memory_order_release);
+
+        if (sig != observed_window_sig_) {
+            observed_window_sig_ = sig;
+            window_stable_ticks_ = 1;
+            return;
+        }
+        if (window_stable_ticks_ < 2) {
+            ++window_stable_ticks_;
+        }
+        if (config_.computer_use.reaction_auto_refresh &&
+            window_stable_ticks_ >= 2 &&
+            sig != last_refreshed_window_sig_ &&
+            !still_valid) {
+            last_refreshed_window_sig_ = sig;
+            current_desc = reaction_tree_.describe_for_prompt();
+            need_refresh = true;
+        }
+    }
+
+    if (!need_refresh) return;
+
+    // Quiet, cancellable, KV-prefix-friendly background reaction refresh (0 image tokens!)
+    std::ostringstream prompt;
+    prompt << "[BACKGROUND REACTION_TREE_REFRESH — user has not spoken; DO NOT execute desktop actions or speak]\n"
+           << "Focused window changed to: \"" << ctx.active_window_title << "\" (" << ctx.active_window_class << ")\n"
+           << "Current reaction tree: " << current_desc << "\n"
+           << "If this window/app benefits from instant local voice reflexes (e.g. a game like 2048 with arrow keys, "
+           << "a video/media player with play/pause/mute/fullscreen/seek, slides with next/previous, or a browser/document with scroll/back/new tab), "
+           << "call ONLY `set_reactions(...)` scoped with `window_match` (and empty `speak`). "
+           << "Otherwise call `clear_reactions()` or reply briefly with no tool calls. NEVER press keys, click, or launch apps here.";
+
+    RichMessage user_msg;
+    user_msg.role = "user";
+    user_msg.content = prompt.str();
+
+    ChatOptions opts;
+    opts.tools_json = tools_json;
+    opts.tool_choice = "auto";
+    opts.enable_thinking = config_.computer_use.enable_thinking;
+    opts.max_tokens_override = 384;
+    opts.temperature_override = 0.2f;
+    opts.cancel_flag = &vlm_cancel_flag_;
+
+    vlm_cancel_flag_.store(false, std::memory_order_release);
+    const auto t0 = std::chrono::steady_clock::now();
+    ChatResponse resp = vlm_client_.chat_complete_rich({sys_msg, user_msg}, opts);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    if (resp.cancelled || !resp.ok || stop_requested_.load(std::memory_order_relaxed)) {
+        return;
+    }
+
+    bool updated = false;
+    for (const auto& tc : resp.tool_calls) {
+        if (tc.name == "set_reactions") {
+            apply_set_reactions(tc.arguments_json, ctx, false);
+            updated = true;
+        } else if (tc.name == "clear_reactions") {
+            {
+                std::lock_guard<std::mutex> lock(reaction_mutex_);
+                reaction_tree_.clear();
+            }
+            reactions_armed_.store(false, std::memory_order_release);
+            updated = true;
+        }
+    }
+    if (updated) {
+        std::cout << "[computer_use] Background reaction refresh completed in " << ms
+                  << "ms for \"" << ctx.active_window_title << "\"" << std::endl;
+    }
+}
+
 // --- Main Observe -> Plan -> Act Loop (supports both one-shot and persistent live listening) ---
 
 void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_session) {
@@ -1974,6 +2469,13 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
     std::string final_summary;
 
     auto finish_session = [&](bool ok, const std::string& summary, const std::string& terminal_overlay_state) {
+        in_standby_.store(false, std::memory_order_release);
+        reactions_armed_.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(reaction_mutex_);
+            reaction_tree_.clear();
+            pending_reaction_log_.clear();
+        }
         stop_vad_monitor();
         live_session_.store(false, std::memory_order_release);
         set_overlay_state(terminal_overlay_state, summary);
@@ -2025,19 +2527,35 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
             if (!barge_in_active_.load(std::memory_order_relaxed)) {
                 set_state(AgentState::LISTENING, "", true);
             }
-            std::unique_lock<std::mutex> lock(state_mutex_);
-            control_cv_.wait(lock, [this]() {
-                return stop_requested_.load(std::memory_order_relaxed) || !pending_steers_.empty();
-            });
-            if (stop_requested_.load(std::memory_order_relaxed)) {
-                break;
+            in_standby_.store(true, std::memory_order_release);
+            {
+                std::unique_lock<std::mutex> lock(state_mutex_);
+                while (!stop_requested_.load(std::memory_order_relaxed) && pending_steers_.empty()) {
+                    bool woke = control_cv_.wait_for(
+                        lock, std::chrono::milliseconds(1500), [this]() {
+                            return stop_requested_.load(std::memory_order_relaxed) || !pending_steers_.empty();
+                        });
+                    if (woke) break;
+                    lock.unlock();
+                    if (!barge_in_active_.load(std::memory_order_relaxed) &&
+                        !tts_client_.is_speaking() &&
+                        config_.computer_use.reactions_enabled) {
+                        maybe_refresh_reactions_in_background(history.front(), tools_json);
+                    }
+                    lock.lock();
+                }
+                if (stop_requested_.load(std::memory_order_relaxed)) {
+                    in_standby_.store(false, std::memory_order_release);
+                    break;
+                }
+                while (!pending_steers_.empty()) {
+                    if (!active_instruction.empty()) active_instruction += "\n";
+                    active_instruction += pending_steers_.front();
+                    pending_steers_.pop_front();
+                }
+                current_goal_ = active_instruction;
             }
-            while (!pending_steers_.empty()) {
-                if (!active_instruction.empty()) active_instruction += "\n";
-                active_instruction += pending_steers_.front();
-                pending_steers_.pop_front();
-            }
-            current_goal_ = active_instruction;
+            in_standby_.store(false, std::memory_order_release);
         }
 
         task_abort_requested_.store(false, std::memory_order_release);
@@ -2102,6 +2620,11 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
             RichMessage obs_msg;
             obs_msg.role = "user";
 
+            const std::string reaction_log = drain_reaction_log();
+            const std::string active_reactions_desc = config_.computer_use.reactions_enabled
+                ? describe_active_reactions()
+                : "";
+
             if (tier == TurnTier::SYSTEM1_TEXT) {
                 frame = get_desktop_context();
                 std::ostringstream obs_text;
@@ -2111,6 +2634,9 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     first_turn = false;
                 } else if (!extra_steer.empty()) {
                     obs_text << "User live update / steering: " << extra_steer << "\n";
+                }
+                if (!reaction_log.empty()) {
+                    obs_text << "Recent instant reactions executed: " << reaction_log << "\n";
                 }
                 obs_text << "Step " << step << "/" << max_steps;
                 if (frame.context_live) {
@@ -2126,6 +2652,9 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     }
                 } else {
                     obs_text << " | Active window: (unknown — call inspect_screen if you need to check what window is focused)";
+                }
+                if (!active_reactions_desc.empty() && active_reactions_desc != "none") {
+                    obs_text << "\nActive reactions: " << active_reactions_desc;
                 }
                 obs_msg.content = obs_text.str();
             } else {
@@ -2161,6 +2690,9 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                 } else if (!extra_steer.empty()) {
                     obs_text << "User live update / steering: " << extra_steer << "\n";
                 }
+                if (!reaction_log.empty()) {
+                    obs_text << "Recent instant reactions executed: " << reaction_log << "\n";
+                }
                 obs_text << "Step " << step << "/" << max_steps
                          << " | Screenshot: " << frame.width << "x" << frame.height << " px"
                          << " | Active window: \"" << frame.active_window_title << "\" ("
@@ -2172,6 +2704,9 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                          << std::round((frame.cursor_y - frame.monitor_y) *
                                        static_cast<double>(frame.height) / std::max(1, frame.monitor_h))
                          << ")";
+                if (!active_reactions_desc.empty() && active_reactions_desc != "none") {
+                    obs_text << "\nActive reactions: " << active_reactions_desc;
+                }
 
                 obs_msg.parts.push_back(ContentPart::make_text(obs_text.str()));
                 obs_msg.parts.push_back(ContentPart::make_image_data_url("image/jpeg", jpeg_b64));
@@ -2306,6 +2841,34 @@ void ComputerUseAgent::run_loop(std::string initial_instruction, bool live_sessi
                     tr_msg.tool_call_id = tc.id;
                     tr_msg.name = tc.name;
                     tr_msg.content = json({{"ok", false}, {"error", std::string("Invalid JSON args: ") + e.what()}}).dump();
+                    history.push_back(std::move(tr_msg));
+                    continue;
+                }
+
+                // Dynamic Reaction Tree management tools
+                if (tc.name == "set_reactions") {
+                    std::string rres = apply_set_reactions(tc.arguments_json, frame, has_screenshot);
+                    RichMessage tr_msg;
+                    tr_msg.role = "tool";
+                    tr_msg.tool_call_id = tc.id;
+                    tr_msg.name = tc.name;
+                    tr_msg.content = std::move(rres);
+                    history.push_back(std::move(tr_msg));
+                    continue;
+                }
+
+                if (tc.name == "clear_reactions") {
+                    {
+                        std::lock_guard<std::mutex> lock(reaction_mutex_);
+                        reaction_tree_.clear();
+                    }
+                    reactions_armed_.store(false, std::memory_order_release);
+                    std::cout << "[computer_use] Reaction tree cleared" << std::endl;
+                    RichMessage tr_msg;
+                    tr_msg.role = "tool";
+                    tr_msg.tool_call_id = tc.id;
+                    tr_msg.name = tc.name;
+                    tr_msg.content = R"({"ok":true})";
                     history.push_back(std::move(tr_msg));
                     continue;
                 }

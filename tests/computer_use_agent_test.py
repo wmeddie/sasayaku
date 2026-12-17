@@ -460,6 +460,34 @@ def main():
                                     }
                                 },
                                 {
+                                    'id': 'call_live_rx',
+                                    'type': 'function',
+                                    'function': {
+                                        'name': 'set_reactions',
+                                        'arguments': json.dumps({
+                                            'context_label': 'Playing 2048',
+                                            'window_match': 'Firefox',
+                                            'ttl_seconds': 300,
+                                            'replace': True,
+                                            'rules': [
+                                                {'id': 'move_up', 'triggers': ['up', 'go up'], 'actions': [{'type': 'press_key', 'keys': 'Up'}]},
+                                                {'id': 'move_left', 'triggers': ['left', 'go left'], 'actions': [{'type': 'press_key', 'keys': 'Left'}]},
+                                                {'id': 'move_right', 'triggers': ['right', 'go right'], 'actions': [{'type': 'press_key', 'keys': 'Right'}]},
+                                                {'id': 'move_left_n', 'triggers': ['left {count:int} times'], 'actions': [{'type': 'press_key', 'keys': 'Left', 'repeat': '{count}'}]},
+                                                {
+                                                    'id': 'open_site',
+                                                    'triggers': ['go to {site}'],
+                                                    'actions': [
+                                                        {'type': 'press_key', 'keys': 'ctrl+l'},
+                                                        {'type': 'type_text', 'text': '{site}', 'press_enter': True},
+                                                    ],
+                                                },
+                                                {'id': 'restart', 'triggers': ['restart'], 'actions': [{'type': 'left_click', 'x': 640, 'y': 360}]},
+                                            ],
+                                        })
+                                    }
+                                },
+                                {
                                     'id': f'call_live_done_{step}',
                                     'type': 'function',
                                     'function': {
@@ -471,6 +499,20 @@ def main():
                                 }
                             ]
                         }
+                elif scenario['mode'] == 'reaction_fallback':
+                    assert body['chat_template_kwargs']['enable_thinking'] is False
+                    msg = {
+                        'role': 'assistant',
+                        'content': '',
+                        'tool_calls': [{
+                            'id': f'call_rx_fb_{step}',
+                            'type': 'function',
+                            'function': {
+                                'name': 'done',
+                                'arguments': json.dumps({'summary': ''})
+                            }
+                        }]
+                    }
                 else:
                     # takeover_steer_flow: pause briefly on first VLM call so mouse takeover can interrupt it
                     if step == 1:
@@ -526,6 +568,8 @@ def main():
                 'enable_thinking': False,
                 'system1_enabled': True,
                 'system2_thinking': True,
+                'reactions_enabled': True,
+                'reaction_auto_refresh': False,
                 'fast_image_max_dim': 896,
                 'image_max_dim': 1280,
                 'max_steps': 8,
@@ -712,6 +756,57 @@ def main():
                 assert temp_anns[0]['duration_ms'] == 4500, temp_anns[0]
                 path_item = temp_anns[0]['items'][1]
                 assert path_item['type'] == 'path' and abs(path_item['points'][0][0] - 150.0) < 0.5, path_item
+
+                # --- Test 4: Instant Reaction Tree (<10ms chained voice reflexes, zero LLM calls, window guard + continuity) ---
+                # Ensure run_loop has entered standby after returning to listening
+                time.sleep(0.15)
+                vlm_before_rx = len(vlm_requests)
+                acts_before_rx = len(bridge.actions)
+
+                # Chained utterance "Can you go up, left and then right?" must fire 3 keys with ZERO LLM calls!
+                assert 'true' in call('SteerAgent', 'Can you go up, left and then right?')
+                rx_keys = [a['keys'] for a in bridge.actions[acts_before_rx:] if a['type'] == 'press_key']
+                assert rx_keys == ['Up', 'Left', 'Right'], f'Expected instant chained keys, got {rx_keys}'
+                assert len(vlm_requests) == vlm_before_rx, f'Reaction should not call VLM! ({len(vlm_requests)} vs {vlm_before_rx})'
+
+                # Composite parameterized macro: "Can you go to github.com?" -> ctrl+l + type_text("github.com", press_enter=True) with ZERO VLM calls!
+                acts_before_macro = len(bridge.actions)
+                assert 'true' in call('SteerAgent', 'Can you go to github.com?')
+                macro_acts = bridge.actions[acts_before_macro:]
+                assert len(macro_acts) == 2, macro_acts
+                assert macro_acts[0]['type'] == 'press_key' and macro_acts[0]['keys'] == 'ctrl+l', macro_acts[0]
+                assert macro_acts[1]['type'] == 'type_text' and macro_acts[1]['text'] == 'github.com' and macro_acts[1]['press_enter'] is True, macro_acts[1]
+                assert len(vlm_requests) == vlm_before_rx, 'Composite macro should not call VLM!'
+
+                # Spoken-number repeat macro: "left three times" -> 3x Left with ZERO VLM calls!
+                acts_before_rep = len(bridge.actions)
+                assert 'true' in call('SteerAgent', 'left three times')
+                rep_keys = [a['keys'] for a in bridge.actions[acts_before_rep:] if a['type'] == 'press_key']
+                assert rep_keys == ['Left', 'Left', 'Left'], f'Expected 3x Left, got {rep_keys}'
+                assert len(vlm_requests) == vlm_before_rx, 'Repeat macro should not call VLM!'
+
+                # Pre-mapped visual click reaction at screenshot (640,360) -> logical (960,540), preview_ms=0
+                acts_before_click = len(bridge.actions)
+                assert 'true' in call('SteerAgent', 'restart')
+                rx_clicks = [a for a in bridge.actions[acts_before_click:] if a['type'] == 'left_click']
+                assert len(rx_clicks) == 1 and abs(rx_clicks[0]['x'] - 960.0) < 0.5 and abs(rx_clicks[0]['y'] - 540.0) < 0.5, rx_clicks
+                assert rx_clicks[0]['preview_ms'] == 0, rx_clicks[0]
+                assert len(vlm_requests) == vlm_before_rx, 'Click reaction should not call VLM!'
+
+                # Window-mismatch safety: switching active window to Terminal must NOT fire Firefox/2048 reactions!
+                bridge.active_window_title = 'Terminal'
+                bridge.active_window_class = 'ptyxis'
+                scenario['mode'] = 'reaction_fallback'
+                scenario['step'] = 0
+                assert 'true' in call('SteerAgent', 'Left')
+                for _ in range(80):
+                    if len(vlm_requests) > vlm_before_rx and 'listening' in call('GetAgentState'):
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError('Window-mismatched utterance did not fall through to LLM')
+                last_vlm_text = json.dumps(vlm_requests[-1]['messages'])
+                assert 'Recent instant reactions executed' in last_vlm_text and 'move_up+move_left+move_right' in last_vlm_text, last_vlm_text
 
                 # ToggleGuide ends the active live session cleanly
                 tog = call('ToggleGuide')

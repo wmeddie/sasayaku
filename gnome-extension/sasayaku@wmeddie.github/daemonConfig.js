@@ -29,6 +29,8 @@ export function defaultConfig() {
             enable_thinking: false,
             system1_enabled: true,
             system2_thinking: false,
+            reactions_enabled: true,
+            reaction_auto_refresh: true,
             fast_image_max_dim: 896,
             max_steps: 25,
             step_delay_ms: 350,

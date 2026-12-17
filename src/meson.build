@@ -48,6 +48,7 @@ daemon_sources = files(
   'daemon/dbus_service.cpp',
   'daemon/dbus_helpers.cpp',
   'daemon/computer_use_agent.cpp',
+  'daemon/reaction_tree.cpp',
   'daemon/mode_manager.cpp',
   'daemon/window_tracker.cpp',
   'daemon/recording_coordinator.cpp',
@@ -80,6 +81,14 @@ test_dbus_helpers = executable('test-dbus-helpers',
   install: false,
 )
 test('dbus_helpers', test_dbus_helpers)
+
+test_reaction_tree = executable('test-reaction-tree',
+  ['daemon/reaction_tree.cpp', 'daemon/reaction_tree_test.cpp'],
+  dependencies: [json_dep],
+  cpp_args: ['-UNDEBUG'],
+  install: false,
+)
+test('reaction_tree', test_reaction_tree)
 
 test_translation = executable('test-translation',
   ['daemon/mode_manager.cpp', 'daemon/mode_manager_test.cpp'],

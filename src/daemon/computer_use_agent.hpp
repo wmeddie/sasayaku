@@ -5,6 +5,7 @@
 #include "../core/audio_capture.hpp"
 #include "../core/common.hpp"
 #include "../utils/config_manager.hpp"
+#include "reaction_tree.hpp"
 #include <gio/gio.h>
 #include <atomic>
 #include <condition_variable>
@@ -120,6 +121,8 @@ private:
     std::atomic<bool> vlm_cancel_flag_{false};
     std::atomic<bool> barge_in_active_{false};
     std::atomic<bool> takeover_triggered_{false};
+    std::atomic<bool> in_standby_{false};
+    std::atomic<bool> reactions_armed_{false};
 
     std::mutex state_mutex_;
     std::condition_variable control_cv_;
@@ -128,6 +131,14 @@ private:
     std::string current_goal_;
     int current_step_ = 0;
     ScreenFrameMeta last_frame_meta_;
+
+    // Dynamic model-authored Reaction Tree for <10ms local voice reflexes
+    std::mutex reaction_mutex_;
+    ReactionTreeManager reaction_tree_;
+    std::vector<std::string> pending_reaction_log_;
+    std::string observed_window_sig_;
+    std::string last_refreshed_window_sig_;
+    int window_stable_ticks_ = 0;
 
     // Confirmation synchronization
     std::mutex confirm_mutex_;
@@ -194,6 +205,14 @@ private:
     std::vector<RichMessage> build_pruned_messages(const std::vector<RichMessage>& history) const;
     bool wait_if_paused_or_barge_in();
     bool wait_for_confirmation(const std::string& summary);
+
+    // Reaction Tree helpers
+    static uint64_t now_monotonic_ms();
+    std::string apply_set_reactions(const std::string& args_json, const ScreenFrameMeta& frame, bool has_screenshot);
+    bool try_execute_reaction(const std::string& transcript);
+    void maybe_refresh_reactions_in_background(const RichMessage& sys_msg, const std::string& tools_json);
+    std::string drain_reaction_log();
+    std::string describe_active_reactions();
 };
 
 } // namespace sasayaku

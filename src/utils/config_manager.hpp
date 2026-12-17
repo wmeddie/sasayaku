@@ -36,6 +36,8 @@ struct ComputerUseConfig {
     bool enable_thinking = false;
     bool system1_enabled = true;      // Fast text-first decision & compact vision reflex
     bool system2_thinking = false;    // Optional thinking on System 2 deep mode (off by default to preserve KV cache)
+    bool reactions_enabled = true;    // Instant model-authored Reaction Trees (<10ms voice reflexes)
+    bool reaction_auto_refresh = true; // Quietly refresh reaction tree in background when focused window changes
     int fast_image_max_dim = 896;     // Compact screenshot max dim for System 1 fast vision
     int max_steps = 25;
     int step_delay_ms = 350;
